@@ -1,0 +1,41 @@
+'use strict';
+
+/**
+ * Configuration — every secret comes from the environment, never from code.
+ * No email address is ever hardcoded here: OWNER_EMAILS is an env list.
+ */
+
+function parseOwnerEmails(raw) {
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function loadConfig(env = process.env) {
+  const port = Number.parseInt(env.PORT || '3000', 10);
+  const alpacaLocalUrl = (env.ALPACA_LOCAL_URL || 'http://127.0.0.1:3001').replace(/\/+$/, '');
+  // Upstream fetch timeout for the Alpaca proxy (ms). Must be a positive
+  // integer; anything else falls back to the 10 000 ms default.
+  const timeoutRaw = Number.parseInt(env.ALPACA_TIMEOUT_MS || '10000', 10);
+  const alpacaTimeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 10000;
+  // OMEGA AI (Gemini) — key from env only, never hardcoded; timeout per
+  // call, 8 000 ms default (same positive-integer fallback rule).
+  const omegaTimeoutRaw = Number.parseInt(env.OMEGA_TIMEOUT_MS || '8000', 10);
+  const omegaTimeoutMs = Number.isFinite(omegaTimeoutRaw) && omegaTimeoutRaw > 0 ? omegaTimeoutRaw : 8000;
+  return {
+    port: Number.isFinite(port) && port > 0 ? port : 3000,
+    ownerEmails: parseOwnerEmails(env.OWNER_EMAILS),
+    alpacaLocalUrl,
+    alpacaTimeoutMs,
+    geminiApiKey: env.GEMINI_API_KEY || '',
+    omegaTimeoutMs,
+    metaVerifyToken: env.META_VERIFY_TOKEN || '',
+    metaAppSecret: env.META_APP_SECRET || '',
+  };
+}
+
+module.exports = { loadConfig, parseOwnerEmails };
