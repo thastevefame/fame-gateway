@@ -180,7 +180,7 @@ curl -X POST http://localhost:3000/api/omega/ask \
   -H 'Content-Type: application/json' \
   -d '{"app":"marketpulse","task":"prediction","input":"NVDA, RSI 62, volume en hausse."}'
 # {"answer":"Signal haussier... Pas un conseil financier.","confidence":82,
-#  "model":"gemini-2.5-flash","cached":false,"latencyMs":1243}
+#  "model":"gemini-3.8-flash","cached":false,"latencyMs":1243}
 ```
 
 ### Recherche web — tâche `research` (OMEGA AI cherche au lieu de deviner)
@@ -197,7 +197,7 @@ sources. Deux façons de déclencher la recherche :
 curl -X POST http://localhost:3000/api/omega/ask \
   -H 'Content-Type: application/json' \
   -d '{"app":"business_ultimum","task":"research","input":"prix du café en 2026"}'
-# {"answer":"...","model":"gemini-2.5-flash","cached":false,"latencyMs":...,
+# {"answer":"...","model":"gemini-3.8-flash","cached":false,"latencyMs":...,
 #  "sources":[{"title":"...","url":"https://..."}, ...]}
 
 # Même chose avec le champ research (task libre) :
@@ -230,8 +230,12 @@ curl -X POST http://localhost:3000/api/omega/ask \
 - `app` : `relay` (copilote de triage), `marketpulse` (prédictions) ou
   `business_ultimum` (briefs de décision A/B/C). `task` et `input` non vides,
   sinon `400 invalid_omega_request`.
-- **Cascade de modèles** : `gemini-2.5-flash`, puis `gemini-2.5-flash-lite`
+- **Cascade de modèles** : `gemini-3.8-flash`, puis `gemini-3.5-flash-lite`
   sur 429 (un seul repli) ; si les deux sont en quota → `502 omega_rate_limited`.
+  Modèles mis à jour le 28 nov. 2026 : Google a retiré `gemini-2.5-flash` aux
+  nouveaux utilisateurs (404 « no longer available to new users ») et
+  recommande `gemini-3.8-flash` ; `gemini-3.5-flash-lite` est le modèle lite
+  recommandé par Google pour les nouveaux projets.
 - **Cache en mémoire** : 60 s pour les prédictions MarketPulse, 300 s pour les
   autres apps ; les erreurs ne sont jamais mises en cache. **Coalescing** : deux
   appels identiques en vol partagent un seul fetch.
@@ -256,7 +260,7 @@ curl -X POST http://localhost:3000/api/omega/ask \
 ```bash
 # Exemple d'erreur amont (modèle inconnu côté Google) :
 # {"error":"omega_upstream_error","upstreamStatus":404,
-#  "upstreamMessage":"models/gemini-2.5-flash is not found for API version v1beta, or is not supported for generateContent."}
+#  "upstreamMessage":"models/gemini-3.8-flash is not found for API version v1beta, or is not supported for generateContent."}
 ```
 
 ### Support automatique — `/api/support/*` (OMEGA AI répond aux clients)
@@ -303,6 +307,61 @@ curl -X POST http://localhost:3000/api/support/kill \
   Steve. Aucun identifiant Gmail ne vit dans ce dépôt.
 - Corps invalide sur `/kill` (pas de `enabled` booléen) → `400 invalid_kill_request`.
 
+### Investissement automatique — `/api/invest/auto/*` (Mode OMEGA AI Auto-Ultimate Best Gestion)
+
+OMEGA AI investit **quand on le lui demande** (Steve, 28 nov. 2026) — le
+mode auto est **enclenchable** : OFF par défaut à chaque démarrage, activé
+explicitement seulement. C'est le backend du « Mode OMEGA AI Auto-Ultimate
+Best Gestion » de MarketPulse et Business Ultimum. Code `src/invest.js`.
+
+```bash
+# Activer l'auto (BTC et ETH) — active aussi l'interrupteur auto du connecteur NDAX
+curl -X POST http://localhost:3000/api/invest/auto \
+  -H 'Content-Type: application/json' -d '{"enabled":true,"assets":["BTC","ETH"]}'
+# {"enabled":true,"assets":["BTC","ETH"],"killSwitch":false,
+#  "counters":{"runs":0,"orders":0,"blocked":0,"skipped":0},"dayStart":null,"log":[]}
+
+# État : mode auto, actifs, kill switch, compteurs, journal des décisions
+curl http://localhost:3000/api/invest/auto/status
+
+# Un cycle : OMEGA évalue chaque actif (prix fourni par l'app) et place les ordres PAPIER
+curl -X POST http://localhost:3000/api/invest/auto/run \
+  -H 'Content-Type: application/json' -d '{"prices":{"BTC":95000,"ETH":3200}}'
+# {"enabled":true,"killSwitch":false,"ran":true,"reason":null,
+#  "results":[{"asset":"BTC","action":"buy","confidence":80,"allowed":true,"orderId":"paper-1"},
+#             {"asset":"ETH","action":"hold","confidence":85}]}
+
+# Désactiver l'auto
+curl -X POST http://localhost:3000/api/invest/auto \
+  -H 'Content-Type: application/json' -d '{"enabled":false}'
+
+# Kill switch global — bloque tout ordre, y compris manuel (via le proxy /api/ndax/*)
+curl -X POST http://localhost:3000/api/invest/auto/kill \
+  -H 'Content-Type: application/json' -d '{"enabled":true}'
+# {"killSwitch":true}
+```
+
+- **Cycle** : compte + positions lus sur le connecteur NDAX → pour chaque
+  actif, OMEGA AI (`marketpulse`, tâche `predict`) reçoit le prix actuel,
+  la valeur du portefeuille et la position, et répond ACHETER / VENDRE /
+  ATTENDRE avec une confiance 0–100 → signal retenu seulement si
+  **confiance ≥ 75** → taille plafonnée à **10 % du portefeuille** par
+  actif → ordre **PAPIER** via `POST /signals/evaluate` du connecteur
+  (qui revérifie chaque garde-fou avant tout remplissage).
+- **Prix jamais deviné** : le prix vient du body `prices` (l'app affiche
+  les prix en direct) ou de la position détenue (`market_value / qty`).
+  Sans prix : pas de trade, motif `no_price`.
+- **Kill journalier -2 %** : si le portefeuille a perdu 2 % ou plus depuis
+  la première valeur vue aujourd'hui, plus aucun ordre (`daily_loss_limit`).
+- **PAPIER SEULEMENT** : toute tentative d'ordre live est refusée
+  (`403 live_not_unlocked`) — aucun déverrouillage live n'existe ici.
+  Corps invalide → `400 invalid_invest_request` ; connecteur injoignable
+  → `502 ndax_unreachable`.
+- **Journal** : chaque décision (actif, action, confiance, motif, orderId)
+  est journalisée (200 entrées max, métadonnées seulement — aucun montant,
+  aucune adresse). Activer l'auto sans le connecteur joignable échoue et
+  le gateway reste désactivé (fail closed) ; désactiver réussit toujours.
+
 ### `GET /api/debug/errors` — journal d'erreurs centralisé (Auto-Debug)
 
 ```bash
@@ -331,6 +390,10 @@ fetch(`${BASE_API_URL}/ndax/account`)            // compte papier NDAX (CAD)
 fetch(`${BASE_API_URL}/ndax/orders`, { method: 'POST', body: ... }) // ordre papier BTC
 fetch(`${BASE_API_URL}/ndax/auto/status`)         // état de l'interrupteur auto NDAX
 fetch(`${BASE_API_URL}/ndax/signals/evaluate`, { method: 'POST', body: ... }) // signal OMEGA
+fetch(`${BASE_API_URL}/invest/auto`, { method: 'POST',
+  body: JSON.stringify({ enabled: true, assets: ['BTC'] }) }) // auto-invest ON (explicite)
+fetch(`${BASE_API_URL}/invest/auto/run`, { method: 'POST',
+  body: JSON.stringify({ prices: { BTC: 95000 } }) }) // un cycle d'évaluation + ordres papier
 fetch(`${BASE_API_URL}/session/role`, { method: 'POST',
   body: JSON.stringify({ email, assignedRole }) }) // rôle + paywall
 fetch(`${BASE_API_URL}/omega/ask`, { method: 'POST',
