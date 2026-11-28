@@ -1,1 +1,17 @@
-{"description":"Central backend gateway for Steve Fame's 3 apps (Relay, MarketPulse, Business Ultimum): role resolution, paper-only Alpaca proxy, Meta webhook, central error log. Zero dependencies.","engines":{"node":">=18"},"license":"UNLICENSED","main":"src/server.js","name":"fame-gateway","private":true,"scripts":{"check":"node --check src/config.js && node --check src/errors.js && node --check src/roles.js && node --check src/omega.js && node --check src/app.js && node --check src/server.js && node --check test/run-tests.js","start":"node src/server.js","test":"node test/run-tests.js"},"type":"commonjs","version":"1.0.0"}
+{
+  "description": "Central backend gateway for Steve Fame's 3 apps (Relay, MarketPulse, Business Ultimum): role resolution, paper-only Alpaca proxy, Meta webhook, central error log. Zero dependencies.",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED",
+  "main": "src/server.js",
+  "name": "fame-gateway",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/config.js && node --check src/errors.js && node --check src/roles.js && node --check src/omega.js && node --check src/support.js && node --check src/websearch.js && node --check src/app.js && node --check src/server.js && node --check test/run-tests.js",
+    "start": "node src/server.js",
+    "test": "node test/run-tests.js"
+  },
+  "type": "commonjs",
+  "version": "1.0.0"
+}

@@ -5,15 +5,21 @@ Backend central (Node.js, **zéro dépendance**) pour les 3 apps de Steve Fame :
 **Business Ultimum®** (système d'exploitation pour président).
 
 Il remplace `localStorage` par une base partagée (Supabase, voir `supabase-schema.sql`),
-sert de **proxy papier uniquement** vers le connecteur Alpaca local, reçoit le **webhook
+sert de **proxy papier uniquement** vers le connecteur Alpaca local (actions US) et
+vers le connecteur NDAX (crypto, CAD), reçoit le **webhook
 Meta** (Messenger, Page Steve Fame), résout les **rôles** (Owner gratuit à vie) et
 centralise le **journal d'erreurs** (Auto-Debug).
 
 > ⚠️ **PAPIER SEULEMENT** — ce gateway ne touche jamais un courtier réel.
 > Le proxy Alpaca pointe vers le connecteur local (`ALPACA_LOCAL_URL`, port 3001),
-> qui est lui-même codé en dur sur `paper-api.alpaca.markets`. Aucun ordre réel ne
-> peut partir d'ici. Le passage au réel exigerait un changement de code explicite
-> + un drapeau d'environnement, jamais un simple réglage.
+> qui est lui-même codé en dur sur `paper-api.alpaca.markets`. Le proxy NDAX
+> pointe vers le connecteur NDAX (`NDAX_LOCAL_URL`, port 3002, ou `NDAX_BASE_URL`
+> en production), lui-même en papier par défaut avec un double verrou pour le
+> live. Aucun ordre réel ne peut partir d'ici. Le passage au réel exigerait un
+> changement de code explicite + un drapeau d'environnement, jamais un simple
+> réglage. **Le gateway ne détient aucune clé NDAX** (les secrets vivent dans le
+> connecteur, saisis par Steve dans le tableau de bord Fly) et ne transmet aucun
+> header d'authentification vers les connecteurs.
 
 ## Démarrage rapide
 
@@ -37,6 +43,9 @@ curl http://localhost:3000/api/health
 | `OWNER_EMAILS` | **oui** | — | Emails Owner, séparés par des virgules, ex. `thastevefame@gmail.com,sfame1979@gmail.com`. **Jamais d'email codé en dur dans le code.** |
 | `ALPACA_LOCAL_URL` | non | `http://127.0.0.1:3001` | URL du connecteur Alpaca papier local |
 | `ALPACA_TIMEOUT_MS` | non | `10000` | Timeout (ms) du fetch amont du proxy Alpaca ; dépassement → `504 alpaca_timeout` (journalisé) |
+| `NDAX_LOCAL_URL` | non | `http://127.0.0.1:3002` | URL du connecteur NDAX papier local (écran Acheter/Vendre de MarketPulse) |
+| `NDAX_BASE_URL` | non | — (utilise `NDAX_LOCAL_URL`) | URL publique du connecteur NDAX en production, ex. `https://ndax-connector.fly.dev` — **prime sur `NDAX_LOCAL_URL` quand elle est définie** |
+| `NDAX_TIMEOUT_MS` | non | `10000` | Timeout (ms) du fetch amont du proxy NDAX ; dépassement → `504 ndax_timeout` (journalisé) |
 | `META_VERIFY_TOKEN` | oui (webhook) | — | Jeton de vérification choisi pour le webhook Meta |
 | `META_APP_SECRET` | oui (webhook) | — | Secret de l'app Meta Entreprise (signature HMAC SHA-256) |
 | `GEMINI_API_KEY` | oui (OMEGA AI) | — | Clé API Gemini (Google AI Studio, gratuite) — **serveur uniquement, jamais dans le frontend, jamais loguée**. Sans elle, `/api/omega/ask` renvoie `503 omega_unavailable` et les apps affichent leur mode simulé. |
@@ -57,7 +66,7 @@ curl http://localhost:3000/api/health
 # {"status":"ok","service":"fame-gateway","paperOnly":true,"uptimeSeconds":123,"timestamp":"..."}
 ```
 
-**Durcissement (27 nov. 2026) :** toutes les réponses JSON portent `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` ; chaque IP est limitée à 120 requêtes/min (`429 rate_limited` + `Retry-After`) ; le proxy Alpaca met en cache les GET 2xx pendant 5 s (clé méthode + chemin + requête, jamais les erreurs ni POST/DELETE).
+**Durcissement (27 nov. 2026) :** toutes les réponses JSON portent `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` ; chaque IP est limitée à 120 requêtes/min (`429 rate_limited` + `Retry-After`) ; les proxys Alpaca et NDAX mettent en cache les GET 2xx pendant 5 s (clé méthode + chemin + requête, jamais les erreurs ni POST/DELETE).
 
 ### `POST /api/session/role` — résolution du rôle
 
@@ -75,6 +84,44 @@ curl -X POST http://localhost:3000/api/session/role \
   -H 'Content-Type: application/json' \
   -d '{"email":"fan@example.com"}'
 # {"role":"Member","lifetimeFree":false,"paywall":true}
+```
+
+### Proxy NDAX papier — `/api/ndax/*` (MarketPulse, écran Acheter/Vendre)
+
+Même style que le proxy Alpaca : transfère méthode, corps et requête vers le
+connecteur NDAX et renvoie le statut + JSON amont. `502 {"error":"ndax_unreachable"}`
+si le connecteur est arrêté, `504 {"error":"ndax_timeout"}` si le connecteur ne
+répond pas dans `NDAX_TIMEOUT_MS`, `404 {"error":"ndax_path_required"}` sans
+sous-chemin. Les erreurs du connecteur sont propagées telles quelles (ex. `403
+{"error":"live_not_unlocked"}` si un ordre demande le live : le double verrou du
+connecteur reste l'autorité, le gateway ne déverrouille rien). Aucun header
+d'authentification n'est transmis vers le connecteur ; les valeurs de paramètres
+sensibles (`api_key`, `token`, `secret`, …) sont masquées (`***`) dans le journal
+d'erreurs.
+
+```bash
+# Santé du connecteur
+curl http://localhost:3000/api/ndax/health
+# Compte papier (CAD)
+curl http://localhost:3000/api/ndax/account
+# Positions papier
+curl http://localhost:3000/api/ndax/positions
+# Ordres ouverts
+curl http://localhost:3000/api/ndax/orders
+# Ordre manuel (marché) — PAPIER SEULEMENT
+curl -X POST http://localhost:3000/api/ndax/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"symbol":"BTC","qty":0.01,"side":"buy","type":"market"}'
+# Annuler un ordre
+curl -X DELETE http://localhost:3000/api/ndax/orders/<id>
+# Évaluer un signal OMEGA (confiance ≥ 75, max 10 % par titre, kill -2 %/jour)
+curl -X POST http://localhost:3000/api/ndax/signals/evaluate \
+  -H 'Content-Type: application/json' \
+  -d '{"symbol":"BTC","side":"buy","confidence":80,"qty":0.01,"priceHint":95000}'
+# Mode Auto OMEGA AI (interrupteur, OFF par défaut à chaque démarrage)
+curl http://localhost:3000/api/ndax/auto/status
+curl -X POST http://localhost:3000/api/ndax/auto/enable
+curl -X POST http://localhost:3000/api/ndax/auto/disable
 ```
 
 ### Proxy Alpaca papier — `/api/alpaca/*`
@@ -136,6 +183,50 @@ curl -X POST http://localhost:3000/api/omega/ask \
 #  "model":"gemini-2.5-flash","cached":false,"latencyMs":1243}
 ```
 
+### Recherche web — tâche `research` (OMEGA AI cherche au lieu de deviner)
+
+Par défaut, OMEGA AI répond avec les connaissances de Gemini. Avec la
+recherche, il cherche d'abord sur le web (DuckDuckGo HTML, **sans clé API**,
+code `src/websearch.js`), puis envoie les résultats au modèle et renvoie les
+sources. Deux façons de déclencher la recherche :
+
+- `task: "research"` (n'importe quelle `app`), ou
+- `"research": true` dans le body, avec n'importe quelle `task`.
+
+```bash
+curl -X POST http://localhost:3000/api/omega/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"app":"business_ultimum","task":"research","input":"prix du café en 2026"}'
+# {"answer":"...","model":"gemini-2.5-flash","cached":false,"latencyMs":...,
+#  "sources":[{"title":"...","url":"https://..."}, ...]}
+
+# Même chose avec le champ research (task libre) :
+curl -X POST http://localhost:3000/api/omega/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"app":"business_ultimum","task":"brief","input":"Décision X.","research":true}'
+```
+
+- La recherche utilise la requête `input` telle quelle et retourne les
+  **5 premiers résultats** (`{title, url, snippet}`) de
+  `https://html.duckduckgo.com/html/?q=...` ; les titres, URLs et extraits
+  sont inclus dans le texte envoyé au modèle (qui est invité à s'appuyer
+  sur ces sources et à les citer), et les `sources` (`{title, url}`) sont
+  renvoyées dans la réponse.
+- Sans recherche (tâche autre que `research`, `research` absent ou non
+  booléen) : comportement inchangé, aucune recherche, aucun champ `sources`.
+- **Dégradation douce** : recherche en échec, vide ou trop lente (timeout
+  6 s) → le modèle est appelé avec l'`input` d'origine et `sources: []`.
+  La recherche n'empêche jamais une réponse.
+- **Cache et coalescing** : la clé de cache inclut le mode recherche, donc
+  un appel `research` ne réutilise jamais une réponse sans recherche (et
+  inversement) ; deux appels identiques en vol partagent une seule recherche
+  et un seul appel modèle ; les sources sont conservées dans le cache.
+- Aucun secret : la recherche n'utilise aucune clé, n'envoie rien d'autre
+  que la requête, et ne journalise ni requête ni résultat.
+- La fonction `fetchPageText(url)` de `src/websearch.js` (texte brut d'une
+  page, balises enlevées, max ~8000 caractères) est disponible pour une
+  lecture de page ultérieure — elle n'est pas encore appelée par `ask()`.
+
 - `app` : `relay` (copilote de triage), `marketpulse` (prédictions) ou
   `business_ultimum` (briefs de décision A/B/C). `task` et `input` non vides,
   sinon `400 invalid_omega_request`.
@@ -153,6 +244,64 @@ curl -X POST http://localhost:3000/api/omega/ask \
   `504 omega_timeout`. La route passe par le rate limit (120/min) et les
   headers de sécurité existants. La clé n'est envoyée que dans le header
   `x-goog-api-key`, jamais dans l'URL, jamais dans les logs, jamais dans une réponse.
+- **Erreur amont** : si Gemini répond autre chose que 200/429, la route
+  renvoie `502 omega_upstream_error` avec le statut HTTP de Google
+  (`upstreamStatus`) et son message d'erreur (`upstreamMessage`, extrait de
+  `error.message` et plafonné à 500 caractères — vide si le corps n'est pas
+  du JSON). C'est ce qui dit pourquoi l'appel a été refusé : `404 NOT_FOUND`
+  = modèle ou version d'API inconnus, `403` = clé invalide. La clé et le
+  corps complet ne sont jamais exposés ; le statut et le message sont aussi
+  journalisés côté serveur (`omega_upstream`).
+
+```bash
+# Exemple d'erreur amont (modèle inconnu côté Google) :
+# {"error":"omega_upstream_error","upstreamStatus":404,
+#  "upstreamMessage":"models/gemini-2.5-flash is not found for API version v1beta, or is not supported for generateContent."}
+```
+
+### Support automatique — `/api/support/*` (OMEGA AI répond aux clients)
+
+OMEGA AI répond **automatiquement** aux questions et demandes envoyées à
+`famesoftwaresupport@gmail.com` (décision de Steve, 28 nov. 2026 — réponses
+automatiques, pas de brouillons à approuver). Code `src/support.js`.
+
+```bash
+# État : boîte connectée ?, kill switch, compteurs, journal récent
+curl http://localhost:3000/api/support/status
+# {"connected":false,"killSwitch":false,
+#  "counters":{"checked":0,"replied":0,"skipped":0,"flagged":0},"log":[]}
+
+# Déclencher une vérification de la boîte (lit les non-lus, répond, journalise)
+curl -X POST http://localhost:3000/api/support/check
+# {"connected":false,"killSwitch":false,"checked":0,"replied":0,
+#  "skipped":0,"flagged":0,"results":[]}
+
+# Kill switch — arrêt immédiat des réponses automatiques
+curl -X POST http://localhost:3000/api/support/kill \
+  -H 'Content-Type: application/json' -d '{"enabled":true}'
+# {"killSwitch":true}
+```
+
+- **Flux** : `checkInbox()` liste les non-lus → chaque message est classé →
+  réponse générée par OMEGA AI (`app: business_ultimum`, `task: support_reply`,
+  faits gelés uniquement : tarifs, liens figma.site, PayPal.me uniquement,
+  essai 14 jours — jamais de chiffres inventés, jamais de promesse de profit)
+  → **une seule réponse par fil et par jour**, dans le même fil.
+- **Jamais de réponse automatique** (marqué « pour Steve » à la place) :
+  remboursement, mot de passe, compte/carte bancaire, virement ou envoi
+  d'argent, hameçonnage/spam suspect, message vide, ou mail venant de
+  l'adresse support elle-même (anti-boucle). Une question simple sur le
+  paiement (« Comment payer mon abonnement ? ») **est** répondue.
+- **Gardes-fous** : kill switch global ; si OMEGA AI échoue, rien n'est
+  envoyé (`omega_error`) ; si la boîte n'est pas branchée, la vérification
+  est un no-op (`connected: false`). Journal en mémoire (200 entrées max,
+  métadonnées seulement : adresses masquées `c***@example.com`, jamais le
+  contenu des messages, jamais un secret).
+- **Branchement Gmail (à venir)** : le gateway embarque pour l'instant un
+  client **nul** (`connected: false`, ne lit rien, n'envoie jamais rien) —
+  le vrai client API Gmail + OAuth sera branché séparément par Rio avec
+  Steve. Aucun identifiant Gmail ne vit dans ce dépôt.
+- Corps invalide sur `/kill` (pas de `enabled` booléen) → `400 invalid_kill_request`.
 
 ### `GET /api/debug/errors` — journal d'erreurs centralisé (Auto-Debug)
 
@@ -178,6 +327,10 @@ Puis appeler, par exemple (MarketPulse) :
 fetch(`${BASE_API_URL}/alpaca/account`)          // compte papier
 fetch(`${BASE_API_URL}/alpaca/orders`, { method: 'POST', body: ... })
 fetch(`${BASE_API_URL}/alpaca/auto/status`)       // état de l'interrupteur auto
+fetch(`${BASE_API_URL}/ndax/account`)            // compte papier NDAX (CAD)
+fetch(`${BASE_API_URL}/ndax/orders`, { method: 'POST', body: ... }) // ordre papier BTC
+fetch(`${BASE_API_URL}/ndax/auto/status`)         // état de l'interrupteur auto NDAX
+fetch(`${BASE_API_URL}/ndax/signals/evaluate`, { method: 'POST', body: ... }) // signal OMEGA
 fetch(`${BASE_API_URL}/session/role`, { method: 'POST',
   body: JSON.stringify({ email, assignedRole }) }) // rôle + paywall
 fetch(`${BASE_API_URL}/omega/ask`, { method: 'POST',
@@ -218,7 +371,8 @@ fetch(`${BASE_API_URL}/omega/ask`, { method: 'POST',
    ```bash
    fly secrets set OWNER_EMAILS="thastevefame@gmail.com" \
      META_VERIFY_TOKEN="..." META_APP_SECRET="..." \
-     ALPACA_LOCAL_URL="https://<url-connecteur-alpaca>"
+     ALPACA_LOCAL_URL="https://<url-connecteur-alpaca>" \
+     NDAX_BASE_URL="https://ndax-connector.fly.dev"
    ```
 4. `fly deploy` — l'app écoute sur `PORT` (Fly injecte `PORT` automatiquement).
 5. URL publique : `https://<nom-app>.fly.dev` → `BASE_API_URL` des apps Figma.
@@ -232,12 +386,36 @@ npm run check  # node --check sur tous les fichiers
 
 Couverture : résolution des rôles (Owner via env, via assignedRole, Member par
 défaut, insensibilité à la casse), construction du chemin proxy Alpaca + 502 si
-injoignable, vérification Meta GET (bon/mauvais jeton), signature POST (bonne /
+injoignable, **proxy NDAX : construction du chemin (local par défaut, `NDAX_BASE_URL`
+prioritaire en production), POST/DELETE, 404 sans sous-chemin, 502 si injoignable,
+504 timeout, propagation des erreurs amont (403 `live_not_unlocked`), aucun header
+d'authentification transmis, aucune fuite de secret dans les réponses d'erreur ni
+dans le journal**, vérification Meta GET (bon/mauvais jeton), signature POST (bonne /
 mauvaise / absente / secret manquant), endpoint health, tampon d'erreurs (plafond 50),
 OMEGA AI : cascade 429 Flash → Lite, cache (hit / clé distincte / TTL expiré),
-coalescing, timeout 504, 503 sans clé, 400 app/tâche/entrée invalides, contrat
+coalescing, timeout 504, 503 sans clé, 400 app/tâche/entrée invalides, erreur
+amont 502 avec statut + message Google (404 / 403 / corps non-JSON, 429
+inchangé), contrat
 MarketPulse (confiance 0–100 + « Pas un conseil financier », rejet sans confiance),
-erreurs jamais mises en cache, headers de sécurité, clé jamais dans une réponse ni un log.
+erreurs jamais mises en cache, headers de sécurité, clé jamais dans une réponse ni un log,
+recherche web : parsing DuckDuckGo HTML (titres/URLs/extraits, liens de redirection
+`uddg`, entités HTML, plafond 5 résultats), `fetchPageText` (scripts/styles/
+commentaires enlevés, texte borné), recherche OMEGA (tâche `research` et champ
+`research`, sources renvoyées et incluses dans le prompt modèle, aucune recherche
+sans le drapeau, dégradation douce si la recherche échoue, clé de cache séparée,
+sources conservées dans le cache), **support automatique : classification
+(réponse / remboursement / mot de passe / banque / virement / hameçonnage /
+vide / auto-mail), une seule réponse par fil et par jour (reprise le lendemain),
+kill switch, échec OMEGA et client nul (aucun envoi), endpoints status/check/kill
+(bon et mauvais corps), aucune adresse complète dans les réponses**, service
+à la clientèle OMEGA : tâche `customer_service` (faits gelés dans le prompt,
+escalade déterministe remboursement / mot de passe / banque, FR/EN, champ
+`product` ciblé, cache séparé de `support_reply`, 3 apps sans confiance
+MarketPulse), `debug` (diagnostic cause / dépannage / correctif, champ `log`,
+escalade argent / mot de passe, règle du diagnostic incertain), `updates`
+(résumé depuis les données de version, pas d'invention sans données —
+réponse « aucune information » déterministe), entrée objet
+`{ text, product?, log?, version? }`, produit inconnu → 400**.
 
 ## Base partagée (Supabase) — à venir
 
