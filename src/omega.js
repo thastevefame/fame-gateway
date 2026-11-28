@@ -6,7 +6,8 @@
  * Performance design (spec: ~/workspace/relais/omega-ai-spec.md):
  *  - Model cascade: gemini-3.8-flash, then gemini-3.5-flash-lite on 429
  *    AND on 503 (Gemini overload — the 28 nov. 2026 outage: 503
- *    "high demand" + timeouts). One fallback attempt only.
+ *    "high demand" + timeouts) AND on timeout (a hung first model falls
+ *    back to Lite instead of failing the request). One fallback attempt only.
  *  - Frozen integration knowledge (src/knowledge.js, Grok + Gemini +
  *    Rio, 28 nov. 2026): support tasks (customer_service, debug,
  *    updates) and research calls get the facts relevant to the message
@@ -25,9 +26,13 @@
  *  - In-memory cache: 60 s for MarketPulse predictions, 300 s for the
  *    other apps. Errors are never cached.
  *  - Coalescing: two identical in-flight calls share one fetch.
- *  - Timeout 8 s per call (AbortSignal.timeout + Promise.race, same double
+ *  - Timeout 15 s per call (AbortSignal.timeout + Promise.race, same double
  *    protection as the Alpaca proxy — covers fetch impls that ignore the
- *    signal).
+ *    signal). Raised from 8 s on 28 nov. 2026 (optimisation pass):
+ *    measured long answers need > 8 s (5/8 product evaluations cut off at
+ *    8 s) while short Lite answers take 0.8-1.5 s. Worst case 2 x 15 s =
+ *    30 s, inside Fly's 60 s proxy window and Node's 300 s default;
+ *    tunable without a code change via OMEGA_TIMEOUT_MS.
  *  - Research (task 'research' or research: true): OMEGA AI first searches
  *    the web (DuckDuckGo HTML, no API key — see src/websearch.js), sends
  *    the results to the model and returns the sources [{title, url}].
@@ -356,10 +361,10 @@ class OmegaError extends Error {
 }
 
 class OmegaClient {
-  constructor({ apiKey = '', timeoutMs = 8000, fetchImpl, cacheTtls, now, searchFn } = {}) {
+  constructor({ apiKey = '', timeoutMs = 15000, fetchImpl, cacheTtls, now, searchFn } = {}) {
     this.apiKey = apiKey || '';
     this.timeoutMs =
-      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 8000;
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15000;
     this.fetchFn = fetchImpl || globalThis.fetch;
     this.cacheTtls = { ...DEFAULT_CACHE_TTLS_MS, ...(cacheTtls || {}) };
     this.now = now || Date.now;
@@ -632,7 +637,14 @@ class OmegaClient {
           modelUsed = model;
           break;
         } catch (err) {
-          if (err && (err.code === 'RATE_LIMITED' || err.code === 'OVERLOADED')) {
+          // Retryable: quota (429), overload (503) AND timeout — a hung
+          // first model falls back to Lite instead of failing the request
+          // (28 nov. 2026: a single hung Flash call produced 504s while
+          // Lite answers the same prompt in ~1 s). One fallback only.
+          if (
+            err &&
+            (err.code === 'RATE_LIMITED' || err.code === 'OVERLOADED' || err.code === 'TIMEOUT')
+          ) {
             lastRetryable = err;
             continue; // try the next model once
           }
