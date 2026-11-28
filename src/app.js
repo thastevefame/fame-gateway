@@ -399,6 +399,8 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
             return fail(res, req, 504, 'omega_timeout');
           case 'RATE_LIMITED':
             return fail(res, req, 502, 'omega_rate_limited');
+          case 'OVERLOADED':
+            return fail(res, req, 502, 'omega_overloaded');
           case 'NO_CONFIDENCE':
             return fail(res, req, 502, 'omega_invalid_response');
           case 'UPSTREAM':
