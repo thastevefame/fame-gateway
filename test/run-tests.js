@@ -13,6 +13,8 @@ const { createHandler } = require('../src/app');
 const { ErrorBuffer } = require('../src/errors');
 const { loadConfig } = require('../src/config');
 const { OmegaClient } = require('../src/omega');
+const { searchWeb, fetchPageText, parseDuckDuckGo } = require('../src/websearch');
+const { SupportResponder, createNullGmailClient, classifyMessage } = require('../src/support');
 
 let passed = 0;
 let failed = 0;
@@ -83,6 +85,9 @@ function baseConfig(overrides = {}) {
     ownerEmails: new Set(['owner@example.com']),
     alpacaLocalUrl: 'http://127.0.0.1:3001',
     alpacaTimeoutMs: 10000,
+    ndaxLocalUrl: 'http://127.0.0.1:3002',
+    ndaxBaseUrl: '',
+    ndaxTimeoutMs: 10000,
     geminiApiKey: 'TEST-FAKE-GEMINI-KEY-9f8e7d6c5b4a',
     omegaTimeoutMs: 8000,
     metaVerifyToken: 'test-verify-token',
@@ -253,6 +258,218 @@ async function main() {
     const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
     const r = await call(h, { method: 'GET', url: '/api/alpaca' });
     assert.equal(r.status, 404);
+  });
+
+  // ---------- NDAX proxy ----------
+  // Fake connector used as the upstream for every NDAX test: a local
+  // stand-in, NEVER the real NDAX API, NO keys, NO real orders.
+  await test('config: loadConfig reads NDAX_LOCAL_URL + NDAX_BASE_URL + NDAX_TIMEOUT_MS', async () => {
+    const cfg = loadConfig({
+      NDAX_LOCAL_URL: 'http://127.0.0.1:3999',
+      NDAX_BASE_URL: 'https://ndax-connector.fly.dev',
+      NDAX_TIMEOUT_MS: '7000',
+    });
+    assert.equal(cfg.ndaxLocalUrl, 'http://127.0.0.1:3999');
+    assert.equal(cfg.ndaxBaseUrl, 'https://ndax-connector.fly.dev');
+    assert.equal(cfg.ndaxTimeoutMs, 7000);
+  });
+
+  await test('config: NDAX defaults — local 3002, no base URL, timeout 10000', async () => {
+    const cfg = loadConfig({});
+    assert.equal(cfg.ndaxLocalUrl, 'http://127.0.0.1:3002');
+    assert.equal(cfg.ndaxBaseUrl, '');
+    assert.equal(cfg.ndaxTimeoutMs, 10000);
+    assert.equal(loadConfig({ NDAX_TIMEOUT_MS: 'abc' }).ndaxTimeoutMs, 10000);
+    assert.equal(loadConfig({ NDAX_TIMEOUT_MS: '-5' }).ndaxTimeoutMs, 10000);
+    assert.equal(loadConfig({ NDAX_LOCAL_URL: 'http://127.0.0.1:3002///' }).ndaxLocalUrl, 'http://127.0.0.1:3002');
+  });
+
+  await test('ndax proxy: strips /api/ndax prefix, keeps path + query, targets local by default', async () => {
+    let seen = null;
+    const fetchMock = async (url, opts) => {
+      seen = { url, opts };
+      return {
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => '{"ok":true,"paperOnly":true}',
+      };
+    };
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'GET', url: '/api/ndax/account?currency=CAD' });
+    assert.equal(seen.url, 'http://127.0.0.1:3002/account?currency=CAD');
+    assert.equal(seen.opts.method, 'GET');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.paperOnly, true);
+  });
+
+  await test('ndax proxy: NDAX_BASE_URL wins over NDAX_LOCAL_URL when set (production)', async () => {
+    let seen = null;
+    const fetchMock = async (url) => {
+      seen = url;
+      return {
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => '{"ok":true}',
+      };
+    };
+    const h = createHandler({
+      config: baseConfig({ ndaxBaseUrl: 'https://ndax-connector.fly.dev', ndaxLocalUrl: 'http://127.0.0.1:3002' }),
+      fetchImpl: fetchMock,
+      errors: new ErrorBuffer(),
+    });
+    await call(h, { method: 'GET', url: '/api/ndax/health' });
+    assert.equal(seen, 'https://ndax-connector.fly.dev/health');
+  });
+
+  await test('ndax proxy: forwards POST method + JSON body, passes upstream status', async () => {
+    let seen = null;
+    const fetchMock = async (url, opts) => {
+      seen = { url, opts };
+      return {
+        status: 201,
+        headers: { get: () => 'application/json' },
+        text: async () => '{"orderId":"paper-1"}',
+      };
+    };
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/ndax/orders',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ symbol: 'BTC', qty: 0.01, side: 'buy', type: 'market' }),
+    });
+    assert.equal(seen.url, 'http://127.0.0.1:3002/orders');
+    assert.equal(seen.opts.method, 'POST');
+    assert.equal(JSON.parse(seen.opts.body.toString()).symbol, 'BTC');
+    assert.equal(r.status, 201);
+    assert.equal(r.json.orderId, 'paper-1');
+  });
+
+  await test('ndax proxy: forwards DELETE /orders/:id', async () => {
+    let seen = null;
+    const fetchMock = async (url, opts) => {
+      seen = { url, opts };
+      return {
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => '{"cancelled":true}',
+      };
+    };
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'DELETE', url: '/api/ndax/orders/paper-1' });
+    assert.equal(seen.url, 'http://127.0.0.1:3002/orders/paper-1');
+    assert.equal(seen.opts.method, 'DELETE');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.cancelled, true);
+  });
+
+  await test('ndax proxy: bare /api/ndax without sub-path returns 404 ndax_path_required', async () => {
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'GET', url: '/api/ndax' });
+    assert.equal(r.status, 404);
+    assert.equal(r.json.error, 'ndax_path_required');
+  });
+
+  await test('ndax proxy: unreachable connector returns 502 ndax_unreachable', async () => {
+    const fetchMock = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'GET', url: '/api/ndax/account' });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'ndax_unreachable');
+  });
+
+  await test('ndax proxy: fetch that never resolves returns 504 ndax_timeout', async () => {
+    const fetchMock = () => new Promise(() => {}); // never resolves, ignores the signal
+    const errors = new ErrorBuffer();
+    const h = createHandler({
+      config: baseConfig({ ndaxTimeoutMs: 50 }),
+      fetchImpl: fetchMock,
+      errors,
+    });
+    const started = Date.now();
+    const r = await call(h, { method: 'GET', url: '/api/ndax/account' });
+    const elapsed = Date.now() - started;
+    assert.equal(r.status, 504);
+    assert.equal(r.json.error, 'ndax_timeout');
+    assert.ok(elapsed < 2000, `timeout took ${elapsed} ms, expected ~50 ms`);
+    const listed = await call(h, { method: 'GET', url: '/api/debug/errors' });
+    assert.ok(listed.json.errors.some((e) => e.message === 'ndax_timeout'));
+  });
+
+  await test('ndax proxy: upstream error status propagates (connector 403 live_not_unlocked)', async () => {
+    const fetchMock = async () => ({
+      status: 403,
+      headers: { get: () => 'application/json' },
+      text: async () => '{"error":"live_not_unlocked"}',
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/ndax/orders',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ symbol: 'BTC', qty: 0.01, side: 'buy', type: 'market', executionMode: 'live' }),
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error, 'live_not_unlocked');
+  });
+
+  await test('ndax proxy: no Authorization header is forwarded upstream', async () => {
+    let seenHeaders = null;
+    const fetchMock = async (url, opts) => {
+      seenHeaders = opts.headers;
+      return {
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => '{"ok":true}',
+      };
+    };
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    await call(h, {
+      method: 'GET',
+      url: '/api/ndax/account',
+      headers: { authorization: 'Bearer FAKE-TOKEN-123', 'x-api-key': 'FAKE-KEY-456' },
+    });
+    assert.equal(seenHeaders.authorization, undefined);
+    assert.equal(seenHeaders['x-api-key'], undefined);
+    assert.equal(seenHeaders.accept, 'application/json');
+  });
+
+  await test('ndax proxy: gateway error responses + error buffer never leak a client-supplied secret', async () => {
+    const fetchMock = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    const errors = new ErrorBuffer();
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors });
+    const secret = 'FAKE-SECRET-9f8e7d6c5b4a';
+    const r = await call(h, { method: 'GET', url: `/api/ndax/account?api_key=${secret}&foo=bar` });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'ndax_unreachable');
+    assert.ok(!r.body.includes(secret), 'secret leaked in gateway error response');
+    const listed = await call(h, { method: 'GET', url: '/api/debug/errors' });
+    assert.ok(!listed.body.includes(secret), 'secret leaked in error buffer');
+    assert.ok(listed.json.errors[0].path.includes('api_key=***'), 'sensitive query param not masked');
+    assert.ok(listed.json.errors[0].path.includes('foo=bar'), 'non-sensitive param must survive');
+  });
+
+  await test('ndax proxy cache: 2nd identical GET within TTL does not call fetch again', async () => {
+    let calls = 0;
+    const fetchMock = async () => {
+      calls += 1;
+      return {
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => '{"ok":true,"paperOnly":true}',
+      };
+    };
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r1 = await call(h, { method: 'GET', url: '/api/ndax/health' });
+    const r2 = await call(h, { method: 'GET', url: '/api/ndax/health' });
+    assert.equal(calls, 1);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r2.body, r1.body);
   });
 
   // ---------- Meta webhook GET verification ----------
@@ -553,7 +770,11 @@ async function main() {
           ok: next.status >= 200 && next.status < 300,
           headers: { get: () => 'application/json' },
           json: async () => next.json || { error: { message: 'upstream error' } },
-          text: async () => JSON.stringify(next.json || { error: { message: 'upstream error' } }),
+          // next.text overrides the body (e.g. a non-JSON error page).
+          text: async () =>
+            typeof next.text === 'string'
+              ? next.text
+              : JSON.stringify(next.json || { error: { message: 'upstream error' } }),
         };
       }
       const text = typeof next === 'string' ? next : 'Réponse OMEGA de test.';
@@ -648,6 +869,109 @@ async function main() {
     });
     assert.equal(r.status, 502);
     assert.equal(r.json.error, 'omega_rate_limited');
+    assert.equal(calls.length, 2);
+  });
+
+  await test('omega: 404 upstream — Google status + message surface in 502 response', async () => {
+    const { fetchMock, calls } = geminiMock({
+      'gemini-2.5-flash': [
+        {
+          status: 404,
+          json: {
+            error: {
+              code: 404,
+              message:
+                'models/gemini-2.5-flash is not found for API version v1beta, or is not supported for generateContent.',
+              status: 'NOT_FOUND',
+            },
+          },
+        },
+      ],
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'omega_upstream_error');
+    assert.equal(r.json.upstreamStatus, 404);
+    assert.equal(
+      r.json.upstreamMessage,
+      'models/gemini-2.5-flash is not found for API version v1beta, or is not supported for generateContent.'
+    );
+    assert.equal(calls.length, 1); // UPSTREAM throws immediately, no cascade
+    assert.ok(!r.body.includes(FAKE_KEY), 'key must never leak in the error response');
+  });
+
+  await test('omega: 403 upstream — Google status + message surface in 502 response', async () => {
+    const { fetchMock } = geminiMock({
+      'gemini-2.5-flash': [
+        {
+          status: 403,
+          json: {
+            error: {
+              code: 403,
+              message: 'API key not valid. Please pass a valid API key.',
+              status: 'PERMISSION_DENIED',
+            },
+          },
+        },
+      ],
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'omega_upstream_error');
+    assert.equal(r.json.upstreamStatus, 403);
+    assert.equal(r.json.upstreamMessage, 'API key not valid. Please pass a valid API key.');
+    assert.ok(!r.body.includes(FAKE_KEY), 'key must never leak in the error response');
+  });
+
+  await test('omega: non-JSON upstream body — status surfaces, message is empty', async () => {
+    const { fetchMock } = geminiMock({
+      'gemini-2.5-flash': [{ status: 500, text: '<html><body>Service Unavailable</body></html>' }],
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'omega_upstream_error');
+    assert.equal(r.json.upstreamStatus, 500);
+    assert.equal(r.json.upstreamMessage, '');
+    assert.ok(!r.body.includes('Service Unavailable'), 'raw upstream body must not leak');
+  });
+
+  await test('omega: 429 with an error body still cascades (unchanged behaviour)', async () => {
+    const { fetchMock, calls } = geminiMock({
+      'gemini-2.5-flash': [
+        { status: 429, json: { error: { message: 'Quota exceeded for quota metric.' } } },
+      ],
+      'gemini-2.5-flash-lite': ['Réponse Lite.'],
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Réponse Lite.');
+    assert.equal(r.json.model, 'gemini-2.5-flash-lite');
+    assert.equal(r.json.upstreamStatus, undefined);
+    assert.equal(r.json.upstreamMessage, undefined);
     assert.equal(calls.length, 2);
   });
 
@@ -934,6 +1258,906 @@ async function main() {
     } finally {
       console.log = origLog;
     }
+  });
+
+  // ---------- OMEGA AI web research (DuckDuckGo, no API key) ----------
+  // Fake DuckDuckGo HTML page: 3 results (plain link, uddg redirect link,
+  // entities + bold snippet). NEVER fetched from the real web.
+  const DDG_FIXTURE = [
+    '<html><body>',
+    '<div class="result results_links results_links_deep web-result ">',
+    '<div class="links_main links_deep result__body">',
+    '<h2 class="result__title"><a rel="nofollow" class="result__a" href="https://example.com/alpha">Alpha &amp; Omega</a></h2>',
+    '<a class="result__snippet" href="https://example.com/alpha">First snippet about alpha.</a>',
+    '</div></div>',
+    '<div class="result results_links results_links_deep web-result ">',
+    '<div class="links_main links_deep result__body">',
+    '<h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fbeta%3Fx%3D1&amp;rut=abc">Beta Title</a></h2>',
+    '<a class="result__snippet" href="https://example.com/beta">Second snippet.</a>',
+    '</div></div>',
+    '<div class="result results_links results_links_deep web-result ">',
+    '<div class="links_main links_deep result__body">',
+    '<h2 class="result__title"><a rel="nofollow" class="result__a" href="https://example.com/gamma">Gamma &lt;Test&gt;</a></h2>',
+    '<div class="result__snippet">Third snippet with <b>bold</b> text.</div>',
+    '</div></div>',
+    '</body></html>',
+  ].join('\n');
+
+  function ddgFetchMock(html, status = 200) {
+    return async (url) => {
+      if (!String(url).includes('html.duckduckgo.com')) {
+        throw new Error('unexpected URL in DDG mock: ' + url);
+      }
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        headers: { get: () => 'text/html' },
+        text: async () => html,
+      };
+    };
+  }
+
+  await test('websearch: parses DuckDuckGo HTML (titles, urls, snippets)', async () => {
+    const results = await searchWeb('test query', { fetchFn: ddgFetchMock(DDG_FIXTURE) });
+    assert.equal(results.length, 3);
+    assert.equal(results[0].title, 'Alpha & Omega');
+    assert.equal(results[0].url, 'https://example.com/alpha');
+    assert.equal(results[0].snippet, 'First snippet about alpha.');
+    assert.equal(results[1].title, 'Beta Title');
+    assert.equal(results[1].url, 'https://example.com/beta?x=1');
+    assert.equal(results[1].snippet, 'Second snippet.');
+    assert.equal(results[2].title, 'Gamma <Test>');
+    assert.equal(results[2].url, 'https://example.com/gamma');
+    assert.equal(results[2].snippet, 'Third snippet with bold text.');
+  });
+
+  await test('websearch: parseDuckDuckGo caps results at maxResults (5 by default)', async () => {
+    let html = '<html><body>';
+    for (let i = 1; i <= 7; i += 1) {
+      html += `<div class="result"><a class="result__a" href="https://example.com/${i}">Result ${i}</a>`
+        + `<a class="result__snippet" href="https://example.com/${i}">Snippet ${i}.</a></div>`;
+    }
+    html += '</body></html>';
+    assert.equal(parseDuckDuckGo(html).length, 5);
+    assert.equal(parseDuckDuckGo(html, 2).length, 2);
+    assert.equal(parseDuckDuckGo(html)[0].url, 'https://example.com/1');
+    assert.equal(parseDuckDuckGo('').length, 0);
+    assert.equal(parseDuckDuckGo(null).length, 0);
+  });
+
+  await test('websearch: query is URL-encoded and sent to html.duckduckgo.com', async () => {
+    let seenUrl = null;
+    const fetchMock = async (url) => {
+      seenUrl = url;
+      return { status: 200, ok: true, headers: { get: () => 'text/html' }, text: async () => '' };
+    };
+    await searchWeb('salon de thé & café', { fetchFn: fetchMock });
+    assert.ok(seenUrl.startsWith('https://html.duckduckgo.com/html/?q='));
+    assert.ok(seenUrl.includes('salon%20de%20th%C3%A9%20%26%20caf%C3%A9'));
+  });
+
+  await test('websearch: fetch error / non-2xx / timeout / empty query return []', async () => {
+    const throwing = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    assert.deepEqual(await searchWeb('x', { fetchFn: throwing }), []);
+    assert.deepEqual(await searchWeb('x', { fetchFn: ddgFetchMock('', 500) }), []);
+    assert.deepEqual(await searchWeb('   ', { fetchFn: ddgFetchMock(DDG_FIXTURE) }), []);
+    const never = () => new Promise(() => {}); // never resolves, ignores the signal
+    const started = Date.now();
+    assert.deepEqual(await searchWeb('x', { fetchFn: never, timeoutMs: 50 }), []);
+    assert.ok(Date.now() - started < 2000, 'search timeout took too long');
+  });
+
+  await test('websearch fetchPageText: strips scripts/styles/comments, readable text only', async () => {
+    const html = '<html><head><style>.x{color:red}</style>'
+      + '<script>var secret = "nope";</script></head>'
+      + '<body><!-- a comment --><h1>Hello World</h1><p>Some text &amp; more.</p></body></html>';
+    const fetchMock = async () => ({
+      status: 200, ok: true, headers: { get: () => 'text/html' }, text: async () => html,
+    });
+    const text = await fetchPageText('https://example.com/page', { fetchFn: fetchMock });
+    assert.ok(text.includes('Hello World'));
+    assert.ok(text.includes('Some text & more.'));
+    assert.ok(!text.includes('nope'), 'script content leaked');
+    assert.ok(!text.includes('color:red'), 'style content leaked');
+    assert.ok(!text.includes('a comment'), 'comment leaked');
+  });
+
+  await test('websearch fetchPageText: bounded to maxChars, failures return empty string', async () => {
+    const html = '<html><body><p>' + 'a'.repeat(200) + '</p></body></html>';
+    const fetchMock = async () => ({
+      status: 200, ok: true, headers: { get: () => 'text/html' }, text: async () => html,
+    });
+    const text = await fetchPageText('https://example.com/page', { fetchFn: fetchMock, maxChars: 20 });
+    assert.equal(text.length, 20);
+    assert.deepEqual(await fetchPageText('https://example.com/404', {
+      fetchFn: async () => ({ status: 404, ok: false, text: async () => '' }),
+    }), '');
+    assert.deepEqual(await fetchPageText('https://example.com/x', {
+      fetchFn: async () => {
+        throw new Error('boom');
+      },
+    }), '');
+    assert.deepEqual(await fetchPageText('  ', { fetchFn: fetchMock }), '');
+  });
+
+  // ---------- OMEGA AI research (client level, fake search + fake Gemini) ----------
+  const FAKE_RESULTS = [
+    { title: 'Alpha & Omega', url: 'https://example.com/alpha', snippet: 'First snippet about alpha.' },
+    { title: 'Beta Title', url: 'https://example.com/beta?x=1', snippet: 'Second snippet.' },
+  ];
+
+  await test('omega research: task research searches the web and returns sources', async () => {
+    let searched = null;
+    const searchFn = async (query) => {
+      searched = query;
+      return FAKE_RESULTS;
+    };
+    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Réponse basée sur les sources.'] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
+    const r = await omega.ask({ app: 'business_ultimum', task: 'research', input: 'prix du café en 2026' });
+    assert.equal(r.answer, 'Réponse basée sur les sources.');
+    assert.equal(searched, 'prix du café en 2026');
+    assert.deepEqual(r.sources, [
+      { title: 'Alpha & Omega', url: 'https://example.com/alpha' },
+      { title: 'Beta Title', url: 'https://example.com/beta?x=1' },
+    ]);
+    // The model prompt must contain the search results (title + URL + snippet).
+    const prompt = JSON.parse(calls[0].body).contents[0].parts[0].text;
+    assert.ok(prompt.includes('prix du café en 2026'));
+    assert.ok(prompt.includes('Alpha & Omega'));
+    assert.ok(prompt.includes('https://example.com/alpha'));
+    assert.ok(prompt.includes('First snippet about alpha.'));
+    assert.equal(calls.length, 1);
+  });
+
+  await test('omega research: research:true with another task also searches', async () => {
+    let searched = 0;
+    const searchFn = async () => {
+      searched += 1;
+      return FAKE_RESULTS;
+    };
+    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Brief prêt.'] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
+    const r = await omega.ask({ app: 'business_ultimum', task: 'brief', input: 'Décision X.', research: true });
+    assert.equal(searched, 1);
+    assert.equal(r.sources.length, 2);
+    assert.equal(r.answer, 'Brief prêt.');
+  });
+
+  await test('omega research: no research flag and no research task = no search, no sources', async () => {
+    let searched = 0;
+    const searchFn = async () => {
+      searched += 1;
+      return FAKE_RESULTS;
+    };
+    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Brouillon prêt.'] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
+    const r = await omega.ask({ app: 'relay', task: 'triage', input: 'Message test.' });
+    assert.equal(searched, 0);
+    assert.equal(r.sources, undefined);
+    assert.equal(r.answer, 'Brouillon prêt.');
+  });
+
+  await test('omega research: search failure or empty results never blocks the answer', async () => {
+    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Réponse sans sources.', 'Réponse sans sources.'] });
+    const failing = new OmegaClient({
+      apiKey: FAKE_KEY,
+      fetchImpl: fetchMock,
+      searchFn: async () => {
+        throw new Error('search down');
+      },
+    });
+    const r1 = await failing.ask({ app: 'relay', task: 'research', input: 'Question A.' });
+    assert.equal(r1.answer, 'Réponse sans sources.');
+    assert.deepEqual(r1.sources, []);
+    const empty = new OmegaClient({
+      apiKey: FAKE_KEY,
+      fetchImpl: fetchMock,
+      searchFn: async () => [],
+    });
+    const r2 = await empty.ask({ app: 'relay', task: 'research', input: 'Question B.' });
+    assert.equal(r2.answer, 'Réponse sans sources.');
+    assert.deepEqual(r2.sources, []);
+  });
+
+  await test('omega research: cache key separates research from plain calls', async () => {
+    let searched = 0;
+    const searchFn = async () => {
+      searched += 1;
+      return FAKE_RESULTS;
+    };
+    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['R1', 'R2'] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
+    const r1 = await omega.ask({ app: 'relay', task: 'triage', input: 'Même question.', research: true });
+    const r2 = await omega.ask({ app: 'relay', task: 'triage', input: 'Même question.' });
+    assert.equal(searched, 1, 'plain call must not search');
+    assert.equal(calls.length, 2, 'research and plain calls are different cache keys');
+    assert.equal(r1.sources.length, 2);
+    assert.equal(r2.sources, undefined);
+    // Second identical research call is served from cache (with sources).
+    const r3 = await omega.ask({ app: 'relay', task: 'triage', input: 'Même question.', research: true });
+    assert.equal(calls.length, 2);
+    assert.equal(r3.cached, true);
+    assert.equal(r3.sources.length, 2);
+    assert.equal(searched, 1);
+  });
+
+  // ---------- OMEGA AI research (HTTP level, real searchWeb wiring) ----------
+  // One fetch mock serves both upstreams: DuckDuckGo HTML for duckduckgo.com,
+  // a Gemini generateContent response for generativelanguage.googleapis.com.
+  function ddgAndGeminiMock(ddgHtml, geminiText) {
+    const calls = { ddg: 0, gemini: 0, urls: [] };
+    const fetchMock = async (url) => {
+      calls.urls.push(String(url));
+      if (String(url).includes('duckduckgo.com')) {
+        calls.ddg += 1;
+        return { status: 200, ok: true, headers: { get: () => 'text/html' }, text: async () => ddgHtml };
+      }
+      calls.gemini += 1;
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ candidates: [{ content: { parts: [{ text: geminiText }] } }] }),
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: geminiText }] } }] }),
+      };
+    };
+    return { fetchMock, calls };
+  }
+
+  await test('omega research HTTP: task research returns sources, search + model each called once', async () => {
+    const { fetchMock, calls } = ddgAndGeminiMock(DDG_FIXTURE, 'Réponse basée sur les sources.');
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'business_ultimum', task: 'research', input: 'prix du café en 2026' }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Réponse basée sur les sources.');
+    assert.equal(calls.ddg, 1);
+    assert.equal(calls.gemini, 1);
+    assert.equal(r.json.sources.length, 3);
+    assert.equal(r.json.sources[0].title, 'Alpha & Omega');
+    assert.equal(r.json.sources[0].url, 'https://example.com/alpha');
+    assert.ok(calls.urls.some((u) => u.includes('html.duckduckgo.com')));
+  });
+
+  await test('omega research HTTP: research:true works with any task, research:false does not search', async () => {
+    const { fetchMock, calls } = ddgAndGeminiMock(DDG_FIXTURE, 'Brief prêt.');
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const withFlag = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'business_ultimum', task: 'brief', input: 'Décision X.', research: true }),
+    });
+    assert.equal(withFlag.status, 200);
+    assert.equal(withFlag.json.sources.length, 3);
+    const withoutFlag = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'business_ultimum', task: 'brief', input: 'Décision Y.' }),
+    });
+    assert.equal(withoutFlag.status, 200);
+    assert.equal(withoutFlag.json.sources, undefined);
+    assert.equal(calls.ddg, 1, 'only the research:true call must search');
+    assert.equal(calls.gemini, 2);
+    // A non-boolean research value is treated as false.
+    const stringFlag = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'triage', input: 'Message test.', research: 'yes' }),
+    });
+    assert.equal(stringFlag.status, 200);
+    assert.equal(stringFlag.json.sources, undefined);
+    assert.equal(calls.ddg, 1);
+  });
+
+  await test('omega research HTTP: 2nd identical research call is cached (no 2nd search, sources kept)', async () => {
+    const { fetchMock, calls } = ddgAndGeminiMock(DDG_FIXTURE, 'Réponse basée sur les sources.');
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const opts = {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'research', input: 'Même question.' }),
+    };
+    const r1 = await call(h, opts);
+    const r2 = await call(h, opts);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r2.json.cached, true);
+    assert.equal(calls.ddg, 1);
+    assert.equal(calls.gemini, 1);
+    assert.equal(r2.json.sources.length, 3);
+    assert.equal(r2.json.sources[0].url, 'https://example.com/alpha');
+  });
+
+  // ---------- Support autoresponder (OMEGA AI, famesoftwaresupport@gmail.com) ----------
+  // Fake Gmail (in-memory, nothing is ever really sent) + fake OMEGA.
+  const FIXED_NOW = Date.parse('2026-11-28T12:00:00.000Z');
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  function fakeGmail(messages = []) {
+    const store = new Map(messages.map((m) => [m.id, { ...m }]));
+    const sent = [];
+    return {
+      sent,
+      isConfigured() {
+        return true;
+      },
+      async listUnread() {
+        return [...store.values()]
+          .filter((m) => m.unread !== false)
+          .map((m) =>
+            m.summaryOnly ? { id: m.id, threadId: m.threadId } : { ...m }
+          );
+      },
+      async getMessage(id) {
+        const m = store.get(id);
+        return m ? { ...m } : null;
+      },
+      async sendReply(threadId, text) {
+        sent.push({ threadId, text });
+        return { ok: true };
+      },
+    };
+  }
+
+  function fakeOmega(answer = 'Merci pour votre message. Réponse test.') {
+    const calls = [];
+    return {
+      calls,
+      async ask({ app, task, input }) {
+        calls.push({ app, task, input });
+        return { answer, model: 'fake', cached: false, latencyMs: 0 };
+      },
+    };
+  }
+
+  function makeResponder(gmail, omega, nowFn) {
+    return new SupportResponder({ gmail, omega, now: nowFn || (() => FIXED_NOW) });
+  }
+
+  function supportHandler(responder) {
+    return createHandler({ config: baseConfig(), errors: new ErrorBuffer(), support: responder });
+  }
+
+  const QUESTION = {
+    id: 'm1',
+    threadId: 't1',
+    from: 'client@example.com',
+    subject: 'Question sur Relay',
+    body: 'Bonjour, combien coûte Relay Pro par mois ?',
+  };
+
+  await test('support classify: plain question is answered', async () => {
+    assert.deepEqual(classifyMessage(QUESTION), { action: 'answer' });
+  });
+
+  await test('support classify: plain payment question is answered (narrow block-list)', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'Comment payer mon abonnement ?' }),
+      { action: 'answer' }
+    );
+  });
+
+  await test('support classify: refund request is flagged, never answered', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'Je demande un remboursement de mon abonnement.' }),
+      { action: 'skip', reason: 'refund' }
+    );
+  });
+
+  await test('support classify: password request is flagged', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'J’ai oublié mon mot de passe, envoyez-le moi.' }),
+      { action: 'skip', reason: 'password' }
+    );
+  });
+
+  await test('support classify: banking / card question is flagged', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'Puis-je payer par carte de crédit ? Voici mon numéro de carte.' }),
+      { action: 'skip', reason: 'banking' }
+    );
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'Quel est votre compte bancaire pour le virement ?' }),
+      { action: 'skip', reason: 'banking' }
+    );
+  });
+
+  await test('support classify: money transfer request is flagged', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'Envoyez-moi un virement de 500 $ par Western Union.' }),
+      { action: 'skip', reason: 'money_transfer' }
+    );
+  });
+
+  await test('support classify: phishing is flagged', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: 'Votre compte est suspendu, vérifiez votre compte en cliquant ici pour le réactiver.' }),
+      { action: 'skip', reason: 'phishing' }
+    );
+  });
+
+  await test('support classify: empty message and self-mail are skipped', async () => {
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, body: '   ', subject: '' }),
+      { action: 'skip', reason: 'empty' }
+    );
+    assert.deepEqual(
+      classifyMessage({ ...QUESTION, from: 'famesoftwaresupport@gmail.com' }),
+      { action: 'skip', reason: 'self' }
+    );
+  });
+
+  await test('support checkInbox: one question gets one OMEGA reply in its thread', async () => {
+    const gmail = fakeGmail([QUESTION]);
+    const omega = fakeOmega('Relay Pro coûte 9,99 $/mois. L\u2019équipe Fame Software.');
+    const responder = makeResponder(gmail, omega);
+    const r = await responder.checkInbox();
+    assert.equal(r.checked, 1);
+    assert.equal(r.replied, 1);
+    assert.equal(r.skipped, 0);
+    assert.equal(r.flagged, 0);
+    assert.equal(gmail.sent.length, 1);
+    assert.equal(gmail.sent[0].threadId, 't1');
+    assert.ok(gmail.sent[0].text.includes('9,99'));
+    assert.equal(omega.calls.length, 1);
+    assert.equal(omega.calls[0].app, 'business_ultimum');
+    assert.equal(omega.calls[0].task, 'support_reply');
+    assert.ok(omega.calls[0].input.includes('PayPal.me/thastevefame'));
+    assert.ok(omega.calls[0].input.includes('14 jours'));
+    assert.equal(responder.counters.replied, 1);
+    assert.equal(responder.status().log.length, 1);
+    assert.equal(responder.status().log[0].action, 'replied');
+    assert.equal(responder.status().log[0].from, 'c***@example.com');
+  });
+
+  await test('support checkInbox: summary-only message is fetched with getMessage', async () => {
+    const gmail = fakeGmail([{ ...QUESTION, summaryOnly: true }]);
+    const omega = fakeOmega();
+    const responder = makeResponder(gmail, omega);
+    const r = await responder.checkInbox();
+    assert.equal(r.replied, 1);
+    assert.equal(gmail.sent.length, 1);
+  });
+
+  await test('support checkInbox: two messages in one thread, same day — only one reply', async () => {
+    const gmail = fakeGmail([
+      QUESTION,
+      { ...QUESTION, id: 'm2', body: 'Et pour MarketPulse ?' },
+    ]);
+    const responder = makeResponder(gmail, fakeOmega());
+    const r = await responder.checkInbox();
+    assert.equal(r.checked, 2);
+    assert.equal(r.replied, 1);
+    assert.equal(r.skipped, 1);
+    assert.equal(r.results[1].reason, 'already_replied_today');
+    assert.equal(gmail.sent.length, 1);
+  });
+
+  await test('support checkInbox: same thread next day is answered again', async () => {
+    let nowMs = FIXED_NOW;
+    const gmail = fakeGmail([QUESTION]);
+    const responder = makeResponder(gmail, fakeOmega(), () => nowMs);
+    const r1 = await responder.checkInbox();
+    assert.equal(r1.replied, 1);
+    nowMs += DAY_MS; // next day, new unread message in the same thread
+    gmail.sent.length = 0;
+    const r2 = await responder.checkInbox();
+    assert.equal(r2.replied, 1);
+    assert.equal(gmail.sent.length, 1);
+  });
+
+  await test('support checkInbox: blocked message is flagged for Steve, never sent', async () => {
+    const gmail = fakeGmail([
+      { ...QUESTION, id: 'm9', threadId: 't9', body: 'Je veux un remboursement immédiat.' },
+    ]);
+    const omega = fakeOmega();
+    const responder = makeResponder(gmail, omega);
+    const r = await responder.checkInbox();
+    assert.equal(r.replied, 0);
+    assert.equal(r.flagged, 1);
+    assert.equal(r.results[0].action, 'flagged');
+    assert.equal(r.results[0].reason, 'refund');
+    assert.equal(gmail.sent.length, 0);
+    assert.equal(omega.calls.length, 0);
+    assert.equal(responder.counters.flagged, 1);
+  });
+
+  await test('support checkInbox: kill switch blocks everything, off works again', async () => {
+    const gmail = fakeGmail([QUESTION]);
+    const responder = makeResponder(gmail, fakeOmega());
+    assert.equal(responder.setKillSwitch(true), true);
+    const blocked = await responder.checkInbox();
+    assert.equal(blocked.killSwitch, true);
+    assert.equal(blocked.checked, 0);
+    assert.equal(blocked.replied, 0);
+    assert.equal(gmail.sent.length, 0);
+    assert.equal(responder.setKillSwitch(false), false);
+    const ok = await responder.checkInbox();
+    assert.equal(ok.replied, 1);
+    assert.equal(gmail.sent.length, 1);
+  });
+
+  await test('support checkInbox: OMEGA failure sends nothing, reason omega_error', async () => {
+    const gmail = fakeGmail([QUESTION]);
+    const badOmega = { async ask() { throw new Error('gemini down'); } };
+    const responder = makeResponder(gmail, badOmega);
+    const r = await responder.checkInbox();
+    assert.equal(r.replied, 0);
+    assert.equal(r.results[0].reason, 'omega_error');
+    assert.equal(gmail.sent.length, 0);
+  });
+
+  await test('support checkInbox: no OMEGA client sends nothing, reason omega_unavailable', async () => {
+    const gmail = fakeGmail([QUESTION]);
+    const responder = makeResponder(gmail, null);
+    const r = await responder.checkInbox();
+    assert.equal(r.replied, 0);
+    assert.equal(r.results[0].reason, 'omega_unavailable');
+    assert.equal(gmail.sent.length, 0);
+  });
+
+  await test('support null client: not connected, check is a no-op, send refuses', async () => {
+    const nullClient = createNullGmailClient();
+    assert.equal(nullClient.isConfigured(), false);
+    assert.deepEqual(await nullClient.listUnread(), []);
+    assert.equal(await nullClient.getMessage('x'), null);
+    await assert.rejects(
+      () => nullClient.sendReply('t', 'hi'),
+      (err) => err && err.code === 'gmail_not_configured'
+    );
+    const responder = makeResponder(nullClient, fakeOmega());
+    assert.equal(responder.status().connected, false);
+    const r = await responder.checkInbox();
+    assert.equal(r.connected, false);
+    assert.equal(r.checked, 0);
+    assert.equal(r.replied, 0);
+  });
+
+  await test('support HTTP: status with the null client reports not connected', async () => {
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'GET', url: '/api/support/status' });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.connected, false);
+    assert.equal(r.json.killSwitch, false);
+    assert.deepEqual(r.json.counters, { checked: 0, replied: 0, skipped: 0, flagged: 0 });
+    assert.deepEqual(r.json.log, []);
+  });
+
+  await test('support HTTP: check answers once, second check same day answers nothing', async () => {
+    const gmail = fakeGmail([QUESTION]);
+    const responder = makeResponder(gmail, fakeOmega());
+    const h = supportHandler(responder);
+    const r1 = await call(h, { method: 'POST', url: '/api/support/check' });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.replied, 1);
+    assert.equal(r1.json.checked, 1);
+    assert.equal(gmail.sent.length, 1);
+    const r2 = await call(h, { method: 'POST', url: '/api/support/check' });
+    assert.equal(r2.status, 200);
+    assert.equal(r2.json.replied, 0);
+    assert.equal(r2.json.skipped, 1);
+    assert.equal(gmail.sent.length, 1);
+  });
+
+  await test('support HTTP: kill switch via endpoint blocks check, off restores it', async () => {
+    const gmail = fakeGmail([QUESTION]);
+    const h = supportHandler(makeResponder(gmail, fakeOmega()));
+    const on = await call(h, {
+      method: 'POST', url: '/api/support/kill',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(on.status, 200);
+    assert.equal(on.json.killSwitch, true);
+    const blocked = await call(h, { method: 'POST', url: '/api/support/check' });
+    assert.equal(blocked.status, 200);
+    assert.equal(blocked.json.replied, 0);
+    assert.equal(gmail.sent.length, 0);
+    const off = await call(h, {
+      method: 'POST', url: '/api/support/kill',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(off.status, 200);
+    assert.equal(off.json.killSwitch, false);
+    const ok = await call(h, { method: 'POST', url: '/api/support/check' });
+    assert.equal(ok.json.replied, 1);
+  });
+
+  await test('support HTTP: kill with a bad body is rejected (400)', async () => {
+    const h = supportHandler(makeResponder(fakeGmail(), fakeOmega()));
+    for (const bad of ['{}', '{"enabled":"yes"}', '{"enabled":1}', 'not json']) {
+      const r = await call(h, {
+        method: 'POST', url: '/api/support/kill',
+        headers: { 'content-type': 'application/json' },
+        body: bad,
+      });
+      assert.equal(r.status, 400);
+      assert.equal(r.json.error, 'invalid_kill_request');
+    }
+  });
+
+  await test('support HTTP: no full email ever leaks in status or check responses', async () => {
+    const gmail = fakeGmail([
+      { ...QUESTION, id: 'm9', threadId: 't9', body: 'Je veux un remboursement.' },
+    ]);
+    const h = supportHandler(makeResponder(gmail, fakeOmega()));
+    const checked = await call(h, { method: 'POST', url: '/api/support/check' });
+    assert.equal(checked.status, 200);
+    assert.ok(!JSON.stringify(checked.json).includes('client@example.com'));
+    const status = await call(h, { method: 'GET', url: '/api/support/status' });
+    assert.equal(status.status, 200);
+    assert.ok(!JSON.stringify(status.json).includes('client@example.com'));
+    assert.equal(status.json.log[0].from, 'c***@example.com');
+    assert.equal(status.json.counters.flagged, 1);
+  });
+
+  // ---------- OMEGA AI customer service: 'customer_service', 'debug', 'updates' ----------
+  // OMEGA AI also acts as customer service for the 3 apps (Steve, 28 nov 2026),
+  // in the in-app chat AND by email (channel-independent task). Frozen facts
+  // only, deterministic escalation (refund / password / banking / money /
+  // phishing), no invented figures. Fake Gemini, no network.
+  function csOmega(answerText) {
+    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': [answerText] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock });
+    return { omega, calls };
+  }
+
+  // The model input sent to Gemini (contents[0].parts[0].text).
+  function modelInputText(calls, i = 0) {
+    return JSON.parse(calls[i].body).contents[0].parts[0].text;
+  }
+
+  await test('omega customer_service: normal question gets a model answer, frozen facts in the prompt', async () => {
+    const { omega, calls } = csOmega('Le plan Pro est à 9,99 $/mois, essai gratuit 14 jours.');
+    const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Combien coûte le plan Pro ?' });
+    assert.equal(r.answer, 'Le plan Pro est à 9,99 $/mois, essai gratuit 14 jours.');
+    assert.equal(r.model, 'gemini-2.5-flash');
+    assert.equal(calls.length, 1);
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('Solo 4,99'), 'frozen Relay prices in the prompt');
+    assert.ok(prompt.includes('PayPal.me/thastevefame'), 'PayPal.me only in the prompt');
+    assert.ok(prompt.includes('famesoftwaresupport@gmail.com'), 'support email in the prompt');
+    assert.ok(prompt.includes('n\u2019invente aucun chiffre'), 'no-invention rule in the prompt');
+    assert.ok(prompt.includes('Combien coûte le plan Pro ?'), 'customer message in the prompt');
+  });
+
+  await test('omega customer_service: refund request escalates deterministically, no model call', async () => {
+    const { omega, calls } = csOmega('Ne doit pas être appelé.');
+    const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Je veux un remboursement de mon abonnement.' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('transmise à notre équipe support'));
+    assert.ok(!r.answer.includes('remboursement'));
+  });
+
+  await test('omega customer_service: password request escalates, no model call', async () => {
+    const { omega, calls } = csOmega('Ne doit pas être appelé.');
+    const r = await omega.ask({ app: 'business_ultimum', task: 'customer_service', input: 'J\u2019ai oublié mon mot de passe, envoyez-le-moi.' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('transmise à notre équipe support'));
+  });
+
+  await test('omega customer_service: banking / card question escalates, no model call', async () => {
+    const { omega, calls } = csOmega('Ne doit pas être appelé.');
+    const r = await omega.ask({ app: 'marketpulse', task: 'customer_service', input: 'Voici mon numéro de carte bancaire pour le paiement.' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('transmise à notre équipe support'));
+  });
+
+  await test('omega customer_service: English escalation is answered in English', async () => {
+    const { omega, calls } = csOmega('Must not be called.');
+    const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'I want a refund for my subscription please.' });
+    assert.equal(calls.length, 0);
+    assert.ok(r.answer.includes('support team'));
+    assert.ok(!r.answer.includes('transmise'));
+  });
+
+  await test('omega customer_service: product field targets one app\u2019s facts only', async () => {
+    const { omega, calls } = csOmega('Le plan Pro est à 9,99 $/mois.');
+    const r = await omega.ask({
+      app: 'business_ultimum',
+      task: 'customer_service',
+      input: { text: 'Combien coûte le plan Pro ?', product: 'relay' },
+    });
+    assert.equal(r.answer, 'Le plan Pro est à 9,99 $/mois.');
+    assert.equal(calls.length, 1);
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('front-sew-53158063.figma.site'), 'Relay link in the prompt');
+    assert.ok(prompt.includes('Solo 4,99'), 'Relay prices in the prompt');
+    assert.ok(!prompt.includes('media-cable-98495173'), 'no MarketPulse link when product is relay');
+    assert.ok(!prompt.includes('lint-people-27599348'), 'no Business Ultimum link when product is relay');
+  });
+
+  await test('omega customer_service: unknown product is rejected (INVALID_PRODUCT)', async () => {
+    const { omega } = csOmega('Ne doit pas être appelé.');
+    await assert.rejects(
+      omega.ask({ app: 'relay', task: 'customer_service', input: { text: 'Bonjour.', product: 'tiktok' } }),
+      (err) => err && err.code === 'INVALID_PRODUCT'
+    );
+  });
+
+  await test('omega customer_service: cache separates customer_service from support_reply and per product', async () => {
+    const { omega, calls } = csOmega('Réponse test.');
+    await omega.ask({ app: 'relay', task: 'customer_service', input: 'Même question.' });
+    await omega.ask({ app: 'relay', task: 'support_reply', input: 'Même question.' });
+    assert.equal(calls.length, 2, 'different tasks are different cache keys');
+    const cached = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Même question.' });
+    assert.equal(calls.length, 2, '2nd identical customer_service call is cached');
+    assert.equal(cached.cached, true);
+    assert.equal(cached.answer, 'Réponse test.');
+    await omega.ask({ app: 'relay', task: 'customer_service', input: { text: 'Même question.', product: 'marketpulse' } });
+    assert.equal(calls.length, 3, 'same text with another product is a different cache key');
+  });
+
+  await test('omega customer_service: works for the 3 apps, marketpulse needs no confidence here', async () => {
+    for (const app of ['relay', 'marketpulse', 'business_ultimum']) {
+      const { omega, calls } = csOmega('Voici les tarifs, essai 14 jours.');
+      const r = await omega.ask({ app, task: 'customer_service', input: 'Quels sont vos tarifs ?' });
+      assert.equal(r.answer, 'Voici les tarifs, essai 14 jours.');
+      assert.equal(calls.length, 1);
+    }
+  });
+
+  await test('omega debug: normal bug gets a diagnosis prompt (cause, steps, fix) and a model answer', async () => {
+    const { omega, calls } = csOmega('Cause probable : cache corrompu. Videz le cache et reconnectez-vous.');
+    const r = await omega.ask({ app: 'relay', task: 'debug', input: 'L\u2019application se ferme quand j\u2019ouvre les messages.' });
+    assert.equal(r.answer, 'Cause probable : cache corrompu. Videz le cache et reconnectez-vous.');
+    assert.equal(calls.length, 1);
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('cause probable'), 'diagnosis instruction in the prompt');
+    assert.ok(prompt.includes('dépannage'), 'troubleshooting instruction in the prompt');
+    assert.ok(prompt.includes('correctif'), 'fix instruction in the prompt');
+    assert.ok(prompt.includes('ne modifies jamais de code'), 'never-modify rule in the prompt');
+    assert.ok(prompt.includes('L\u2019application se ferme'), 'bug description in the prompt');
+  });
+
+  await test('omega debug: log field is included in the model input', async () => {
+    const { omega, calls } = csOmega('Le journal montre une erreur de lecture.');
+    const r = await omega.ask({
+      app: 'relay',
+      task: 'debug',
+      input: { text: 'Crash au démarrage.', log: 'TypeError: Cannot read properties of undefined at app.js:42' },
+    });
+    assert.equal(r.answer, 'Le journal montre une erreur de lecture.');
+    assert.equal(calls.length, 1);
+    assert.ok(modelInputText(calls).includes('TypeError: Cannot read properties of undefined at app.js:42'));
+  });
+
+  await test('omega debug: money problem escalates to the technical team, no model call', async () => {
+    const { omega, calls } = csOmega('Ne doit pas être appelé.');
+    const r = await omega.ask({ app: 'marketpulse', task: 'debug', input: 'Le paiement a débité deux fois ma carte bancaire.' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('équipe technique'));
+  });
+
+  await test('omega debug: password problem escalates, no model call', async () => {
+    const { omega, calls } = csOmega('Ne doit pas être appelé.');
+    const r = await omega.ask({ app: 'relay', task: 'debug', input: 'Mon mot de passe ne fonctionne plus, envoyez-moi un nouveau mot de passe.' });
+    assert.equal(calls.length, 0);
+    assert.ok(r.answer.includes('équipe technique'));
+  });
+
+  await test('omega debug: uncertain-diagnosis rule is in the prompt', async () => {
+    const { omega, calls } = csOmega('Cause probable : connexion instable.');
+    await omega.ask({ app: 'relay', task: 'debug', input: 'Parfois rien ne s\u2019affiche.' });
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('incertain'), 'uncertain-diagnosis rule in the prompt');
+    assert.ok(prompt.includes('transmis à l\u2019équipe technique'), 'escalation fallback in the prompt');
+  });
+
+  await test('omega updates: version object gets a summary prompt and a model answer', async () => {
+    const { omega, calls } = csOmega('Version 1.3.0 : nouveau tableau de bord, corrections de bugs.');
+    const r = await omega.ask({
+      app: 'relay',
+      task: 'updates',
+      input: { text: 'Quoi de neuf ?', version: { current: '1.2.0', available: '1.3.0', features: 'Nouveau tableau de bord, corrections de bugs' } },
+    });
+    assert.equal(r.answer, 'Version 1.3.0 : nouveau tableau de bord, corrections de bugs.');
+    assert.equal(calls.length, 1);
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('1.2.0'), 'current version in the prompt');
+    assert.ok(prompt.includes('1.3.0'), 'available version in the prompt');
+    assert.ok(prompt.includes('Nouveau tableau de bord'), 'features in the prompt');
+    assert.ok(prompt.includes('n\u2019invente aucune version'), 'no-invention rule in the prompt');
+  });
+
+  await test('omega updates: version as a string works', async () => {
+    const { omega, calls } = csOmega('Mise à jour 1.3.0 disponible.');
+    const r = await omega.ask({
+      app: 'marketpulse',
+      task: 'updates',
+      input: { text: 'Une mise à jour ?', version: '1.3.0 disponible — nouveautés : mode sombre' },
+    });
+    assert.equal(r.answer, 'Mise à jour 1.3.0 disponible.');
+    assert.ok(modelInputText(calls).includes('1.3.0 disponible'));
+  });
+
+  await test('omega updates: no version data → deterministic no-info reply, no model call', async () => {
+    const { omega, calls } = csOmega('Ne doit pas être appelé.');
+    const r = await omega.ask({ app: 'relay', task: 'updates', input: 'Y a-t-il une mise à jour ?' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('Aucune information de mise à jour'));
+  });
+
+  await test('omega updates: no version data in English → English no-info reply', async () => {
+    const { omega, calls } = csOmega('Must not be called.');
+    const r = await omega.ask({ app: 'relay', task: 'updates', input: 'Is there an update available?' });
+    assert.equal(calls.length, 0);
+    assert.ok(r.answer.includes('No update information is available'));
+  });
+
+  await test('omega customer_service HTTP: object input works through /api/omega/ask', async () => {
+    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Le plan Pro est à 9,99 $/mois.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'customer_service', input: { text: 'Combien coûte le plan Pro ?', product: 'relay' } }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Le plan Pro est à 9,99 $/mois.');
+  });
+
+  await test('omega customer_service HTTP: object input with an invalid product returns 400', async () => {
+    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'customer_service', input: { text: 'Bonjour.', product: 'tiktok' } }),
+    });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error, 'invalid_omega_request');
+  });
+
+  await test('omega customer_service HTTP: escalation returns the deterministic reply (200, no model call)', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'customer_service', input: 'Je veux un remboursement.' }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(calls.length, 0);
+    assert.equal(r.json.model, 'deterministic');
+    assert.ok(r.json.answer.includes('transmise à notre équipe support'));
+  });
+
+  await test('omega updates HTTP: no version data returns the no-info reply (200, no model call)', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'updates', input: 'Y a-t-il une mise à jour ?' }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(calls.length, 0);
+    assert.ok(r.json.answer.includes('Aucune information de mise à jour'));
+  });
+
+  await test('omega HTTP: object input without text returns 400', async () => {
+    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app: 'relay', task: 'customer_service', input: { product: 'relay' } }),
+    });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error, 'invalid_omega_request');
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);
