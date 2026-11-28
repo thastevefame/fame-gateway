@@ -49,7 +49,7 @@ curl http://localhost:3000/api/health
 | `META_VERIFY_TOKEN` | oui (webhook) | — | Jeton de vérification choisi pour le webhook Meta |
 | `META_APP_SECRET` | oui (webhook) | — | Secret de l'app Meta Entreprise (signature HMAC SHA-256) |
 | `GEMINI_API_KEY` | oui (OMEGA AI) | — | Clé API Gemini (Google AI Studio, gratuite) — **serveur uniquement, jamais dans le frontend, jamais loguée**. Sans elle, `/api/omega/ask` renvoie `503 omega_unavailable` et les apps affichent leur mode simulé. |
-| `OMEGA_TIMEOUT_MS` | non | `8000` | Timeout (ms) par appel Gemini ; dépassement → `504 omega_timeout` |
+| `OMEGA_TIMEOUT_MS` | non | `15000` | Timeout (ms) par appel Gemini (15 s par modèle, repli sur timeout, pire cas 2 x 15 s) ; dépassement des deux modèles → `504 omega_timeout` |
 | `SUPABASE_URL` | plus tard | — | URL du projet Supabase (base partagée, Phase B) |
 | `SUPABASE_SERVICE_ROLE_KEY` | plus tard | — | Clé service Supabase — **serveur uniquement, jamais dans le frontend** |
 
@@ -231,10 +231,10 @@ curl -X POST http://localhost:3000/api/omega/ask \
   `business_ultimum` (briefs de décision A/B/C). `task` et `input` non vides,
   sinon `400 invalid_omega_request`.
 - **Cascade de modèles** : `gemini-3.8-flash`, puis `gemini-3.5-flash-lite`
-  sur 429 **et sur 503** (surcharge Gemini — la panne du 28 nov. 2026 : 503
-  « high demand » + timeouts ; un seul repli) ; si les deux sont en quota →
+  sur 429 **et sur 503 et sur timeout** (surcharge Gemini — la panne du 28 nov. 2026 : 503
+  « high demand » + timeouts ; un seul repli ; un premier modèle bloqué bascule vers Lite au lieu d'échouer) ; si les deux sont en quota →
   `502 omega_rate_limited`, si les deux sont en surcharge →
-  `502 omega_overloaded`.
+`502 omega_overloaded`, si les deux dépassent le délai → `504 omega_timeout`.
   Modèles mis à jour le 28 nov. 2026 : Google a retiré `gemini-2.5-flash` aux
   nouveaux utilisateurs (404 « no longer available to new users ») et
   recommande `gemini-3.8-flash` ; `gemini-3.5-flash-lite` est le modèle lite
@@ -252,8 +252,8 @@ curl -X POST http://localhost:3000/api/omega/ask \
   « aucune information de mise à jour ») : elles ne font jamais appel au
   modèle et n'ont pas besoin de la clé, donc elles fonctionnent même sans
   clé ou pendant une panne Gemini. La vérification de la clé a lieu après
-  ces branches, jamais avant. Timeout par appel :
-  `504 omega_timeout`. La route passe par le rate limit (120/min) et les
+  ces branches, jamais avant. Timeout par appel : 15 s ; si les deux modèles dépassent le délai →
+`504 omega_timeout`. La route passe par le rate limit (120/min) et les
   headers de sécurité existants. La clé n'est envoyée que dans le header
   `x-goog-api-key`, jamais dans l'URL, jamais dans les logs, jamais dans une réponse.
 - **Erreur amont** : si Gemini répond autre chose que 200/429, la route
