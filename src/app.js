@@ -17,6 +17,14 @@
  *                               kill switch, counters, recent journal
  *  POST /api/support/check    — run one inbox check (OMEGA AI auto-replies)
  *  POST /api/support/kill     — {enabled: bool} kill switch on/off
+ *  POST /api/invest/auto      — {enabled: bool, assets?: [...]} enable/disable
+ *                               OMEGA AI auto investing (explicit only, OFF
+ *                               by default, paper only)
+ *  GET  /api/invest/auto/status — auto mode state, counters, decision journal
+ *  POST /api/invest/auto/run  — one evaluation cycle (OMEGA signals -> paper
+ *                               orders via the NDAX connector)
+ *  POST /api/invest/auto/kill — {enabled: bool} global kill switch (blocks
+ *                               every order, manual included, via the proxy)
  *  GET  /api/debug/errors      — last 50 errors (in-memory ring buffer, no secrets)
  *
  * Security: secrets only from env; nothing secret is logged (emails are masked,
@@ -29,6 +37,7 @@ const { ErrorBuffer } = require('./errors');
 const { resolveRole, maskEmail } = require('./roles');
 const { OmegaClient, OmegaError, APPS: OMEGA_APPS } = require('./omega');
 const { SupportResponder, createNullGmailClient } = require('./support');
+const { InvestAuto, InvestError } = require('./invest');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
@@ -146,7 +155,7 @@ function signaturesMatch(expected, actual) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createHandler({ config, fetchImpl, errors, omega, support } = {}) {
+function createHandler({ config, fetchImpl, errors, omega, support, invest } = {}) {
   const fetchFn = fetchImpl || globalThis.fetch;
   const errorBuffer = errors || new ErrorBuffer();
   const rateLimiter = createRateLimiter();
@@ -167,6 +176,17 @@ function createHandler({ config, fetchImpl, errors, omega, support } = {}) {
   // sends); the real Gmail OAuth client is wired later, never here.
   const supportResponder =
     support || new SupportResponder({ gmail: createNullGmailClient(), omega: omegaClient });
+  // Investissement automatique OMEGA AI — Mode Auto-Ultimate Best Gestion
+  // (MarketPulse + Business Ultimum). OFF by default at every start;
+  // enabled explicitly via POST /api/invest/auto. Paper only, always.
+  // The kill switch also blocks manual orders through the NDAX proxy.
+  const investAuto =
+    invest ||
+    new InvestAuto({
+      omega: omegaClient,
+      ndaxBaseUrl: config.ndaxBaseUrl || config.ndaxLocalUrl,
+      fetchImpl: fetchFn,
+    });
 
   function fail(res, req, status, message, extraHeaders = {}, extraFields = {}) {
     errorBuffer.push({ method: req.method, path: req.url, status, message });
@@ -431,6 +451,66 @@ function createHandler({ config, fetchImpl, errors, omega, support } = {}) {
     return sendJson(res, 200, { killSwitch });
   }
 
+  async function handleInvestAuto(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object' || typeof body.enabled !== 'boolean') {
+      return fail(res, req, 400, 'invalid_invest_request');
+    }
+    try {
+      const result = body.enabled
+        ? await investAuto.enable(body.assets)
+        : await investAuto.disable();
+      return sendJson(res, 200, result);
+    } catch (err) {
+      if (err && err instanceof InvestError) {
+        if (err.code === 'invalid_assets') {
+          return fail(res, req, 400, 'invalid_invest_request');
+        }
+        if (err.code === 'ndax_unreachable') {
+          return fail(res, req, 502, 'ndax_unreachable');
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function handleInvestRun(req, res) {
+    const raw = await readRawBody(req);
+    const body = raw.length ? safeJsonParse(raw) : {};
+    if (body === null || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_invest_request');
+    }
+    try {
+      const result = await investAuto.run({
+        prices: body.prices,
+        executionMode: body.executionMode,
+        live: body.live,
+      });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      if (err && err instanceof InvestError) {
+        if (err.code === 'live_not_unlocked') {
+          return fail(res, req, 403, 'live_not_unlocked');
+        }
+        if (err.code === 'ndax_unreachable') {
+          return fail(res, req, 502, 'ndax_unreachable');
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function handleInvestKill(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object' || typeof body.enabled !== 'boolean') {
+      return fail(res, req, 400, 'invalid_kill_request');
+    }
+    const killSwitch = investAuto.setKillSwitch(body.enabled);
+    return sendJson(res, 200, { killSwitch });
+  }
+
   async function handler(req, res) {
     let url;
     try {
@@ -470,6 +550,16 @@ function createHandler({ config, fetchImpl, errors, omega, support } = {}) {
         });
       }
       if (path === '/api/ndax' || path.startsWith('/api/ndax/')) {
+        // Kill switch global de l'investissement auto : bloque tout
+        // ordre (manuel compris) — la lecture n'est jamais bloquée, et
+        // désactiver l'auto reste toujours possible.
+        if (
+          investAuto.killSwitch &&
+          (req.method === 'POST' || req.method === 'DELETE') &&
+          path !== '/api/ndax/auto/disable'
+        ) {
+          return fail(res, req, 403, 'invest_kill_switch_on');
+        }
         return await handleBrokerProxy(req, res, url, {
           name: 'ndax',
           // Production URL (NDAX_BASE_URL, ex. https://ndax-connector.fly.dev)
@@ -498,6 +588,18 @@ function createHandler({ config, fetchImpl, errors, omega, support } = {}) {
       }
       if (req.method === 'POST' && path === '/api/support/kill') {
         return await handleSupportKill(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/invest/auto') {
+        return await handleInvestAuto(req, res);
+      }
+      if (req.method === 'GET' && path === '/api/invest/auto/status') {
+        return sendJson(res, 200, investAuto.status());
+      }
+      if (req.method === 'POST' && path === '/api/invest/auto/run') {
+        return await handleInvestRun(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/invest/auto/kill') {
+        return await handleInvestKill(req, res);
       }
       if (req.method === 'GET' && path === '/api/debug/errors') {
         return sendJson(res, 200, { errors: errorBuffer.list() });

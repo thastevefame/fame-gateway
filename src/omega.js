@@ -4,8 +4,13 @@
  * OMEGA AI® client — Gemini API (Google AI Studio, free tier).
  *
  * Performance design (spec: ~/workspace/relais/omega-ai-spec.md):
- *  - Model cascade: gemini-2.5-flash, then gemini-2.5-flash-lite on 429
- *    (one fallback attempt only).
+ *  - Model cascade: gemini-3.8-flash, then gemini-3.5-flash-lite on 429
+ *    (one fallback attempt only). Models updated 28 nov. 2026: Google
+ *    retired gemini-2.5-flash for new users ("no longer available to new
+ *    users", 404) and recommends gemini-3.8-flash; gemini-3.5-flash-lite
+ *    is Google's recommended lite model for new projects. Both names
+ *    verified against Google's model docs (ai.google.dev / Cloud docs).
+ *    Legacy generateContent endpoint (v1beta) remains fully supported.
  *  - In-memory cache: 60 s for MarketPulse predictions, 300 s for the
  *    other apps. Errors are never cached.
  *  - Coalescing: two identical in-flight calls share one fetch.
@@ -49,7 +54,7 @@ const { searchWeb } = require('./websearch');
 const { SUPPORT_FACTS, BLOCK_PATTERNS, SUPPORT_ADDRESS } = require('./support');
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 const APPS = ['relay', 'marketpulse', 'business_ultimum'];
 
 const DEFAULT_CACHE_TTLS_MS = {

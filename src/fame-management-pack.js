@@ -157,7 +157,7 @@ async function generateDecisionBriefABC({
   contextSummary = "",
   division = "The Fame Corporation",
   geminiApiKey = process.env.GEMINI_API_KEY || "",
-  model = process.env.GEMINI_MODEL || "gemini-2.5-flash"
+  model = process.env.GEMINI_MODEL || "gemini-3.8-flash"
 }) {
   const safeDivision = DIVISIONS.includes(division) ? division : "The Fame Corporation";
   const prompt = [
