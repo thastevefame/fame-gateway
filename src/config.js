@@ -35,9 +35,12 @@ function loadConfig(env = process.env) {
   const ndaxTimeoutRaw = Number.parseInt(env.NDAX_TIMEOUT_MS || '10000', 10);
   const ndaxTimeoutMs = Number.isFinite(ndaxTimeoutRaw) && ndaxTimeoutRaw > 0 ? ndaxTimeoutRaw : 10000;
   // OMEGA AI (Gemini) — key from env only, never hardcoded; timeout per
-  // call, 8 000 ms default (same positive-integer fallback rule).
-  const omegaTimeoutRaw = Number.parseInt(env.OMEGA_TIMEOUT_MS || '8000', 10);
-  const omegaTimeoutMs = Number.isFinite(omegaTimeoutRaw) && omegaTimeoutRaw > 0 ? omegaTimeoutRaw : 8000;
+  // call, 15 000 ms default (same positive-integer fallback rule).
+  // Raised from 8 000 ms on 28 nov. 2026 (optimisation pass): measured
+  // long answers need > 8 s, short Lite answers take 0.8-1.5 s; worst
+  // case 2 x 15 s = 30 s, inside Fly's 60 s proxy window.
+  const omegaTimeoutRaw = Number.parseInt(env.OMEGA_TIMEOUT_MS || '15000', 10);
+  const omegaTimeoutMs = Number.isFinite(omegaTimeoutRaw) && omegaTimeoutRaw > 0 ? omegaTimeoutRaw : 15000;
   return {
     port: Number.isFinite(port) && port > 0 ? port : 3000,
     ownerEmails: parseOwnerEmails(env.OWNER_EMAILS),
