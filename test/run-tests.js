@@ -808,11 +808,11 @@ async function main() {
     assert.equal(cfg.omegaTimeoutMs, 5000);
   });
 
-  await test('config: OMEGA_TIMEOUT_MS defaults to 8000, invalid values fall back', async () => {
-    assert.equal(loadConfig({}).omegaTimeoutMs, 8000);
+  await test('config: OMEGA_TIMEOUT_MS defaults to 15000, invalid values fall back', async () => {
+    assert.equal(loadConfig({}).omegaTimeoutMs, 15000);
     assert.equal(loadConfig({}).geminiApiKey, '');
-    assert.equal(loadConfig({ OMEGA_TIMEOUT_MS: 'abc' }).omegaTimeoutMs, 8000);
-    assert.equal(loadConfig({ OMEGA_TIMEOUT_MS: '-5' }).omegaTimeoutMs, 8000);
+    assert.equal(loadConfig({ OMEGA_TIMEOUT_MS: 'abc' }).omegaTimeoutMs, 15000);
+    assert.equal(loadConfig({ OMEGA_TIMEOUT_MS: '-5' }).omegaTimeoutMs, 15000);
   });
 
   await test('omega: relay ask returns answer + model + latencyMs, cached:false', async () => {
@@ -857,6 +857,32 @@ async function main() {
     assert.equal(calls[1].model, 'gemini-3.5-flash-lite');
   });
 
+    await test('omega: cascade on timeout — Flash hangs then Lite succeeds, model = Lite', async () => {
+    const { fetchMock, calls } = geminiMock({
+      'gemini-3.8-flash': [() => new Promise(() => {})], // hangs, ignores the signal
+      'gemini-3.5-flash-lite': ['Réponse Lite après timeout.'],
+    });
+    const h = createHandler({
+      config: baseConfig({ omegaTimeoutMs: 60 }),
+      fetchImpl: fetchMock,
+      errors: new ErrorBuffer(),
+    });
+    const started = Date.now();
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Réponse Lite après timeout.');
+    assert.equal(r.json.model, 'gemini-3.5-flash-lite');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].model, 'gemini-3.8-flash');
+    assert.equal(calls[1].model, 'gemini-3.5-flash-lite');
+    assert.ok(elapsed < 2000, `cascade on timeout took ${elapsed} ms, expected ~60 ms`);
+  });
   await test('omega: both models 429 returns 502 omega_rate_limited', async () => {
     const { fetchMock, calls } = geminiMock({
       'gemini-3.8-flash': [{ status: 429 }],
