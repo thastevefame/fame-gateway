@@ -167,7 +167,7 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
     omega ||
     new OmegaClient({
       apiKey: config.geminiApiKey || '',
-      timeoutMs: config.omegaTimeoutMs || 8000,
+      timeoutMs: config.omegaTimeoutMs || 15000,
       fetchImpl: fetchFn,
     });
   // Support autoresponder — OMEGA AI auto-replies to
