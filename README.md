@@ -231,7 +231,10 @@ curl -X POST http://localhost:3000/api/omega/ask \
   `business_ultimum` (briefs de décision A/B/C). `task` et `input` non vides,
   sinon `400 invalid_omega_request`.
 - **Cascade de modèles** : `gemini-3.8-flash`, puis `gemini-3.5-flash-lite`
-  sur 429 (un seul repli) ; si les deux sont en quota → `502 omega_rate_limited`.
+  sur 429 **et sur 503** (surcharge Gemini — la panne du 28 nov. 2026 : 503
+  « high demand » + timeouts ; un seul repli) ; si les deux sont en quota →
+  `502 omega_rate_limited`, si les deux sont en surcharge →
+  `502 omega_overloaded`.
   Modèles mis à jour le 28 nov. 2026 : Google a retiré `gemini-2.5-flash` aux
   nouveaux utilisateurs (404 « no longer available to new users ») et
   recommande `gemini-3.8-flash` ; `gemini-3.5-flash-lite` est le modèle lite
@@ -244,7 +247,12 @@ curl -X POST http://localhost:3000/api/omega/ask \
   est ajoutée d'office si le modèle l'a oubliée.
 - **Cibles de latence** (spec `../omega-ai-spec.md`) : réponse complète < 5 s,
   prédiction en cache < 3 s, réponse servie depuis le cache < 100 ms.
-- Sans clé configurée : `503 omega_unavailable`. Timeout par appel :
+- Sans clé configurée : `503 omega_unavailable` — **sauf les réponses
+  déterministes** (escalade vers l'équipe support/technique et réponse
+  « aucune information de mise à jour ») : elles ne font jamais appel au
+  modèle et n'ont pas besoin de la clé, donc elles fonctionnent même sans
+  clé ou pendant une panne Gemini. La vérification de la clé a lieu après
+  ces branches, jamais avant. Timeout par appel :
   `504 omega_timeout`. La route passe par le rate limit (120/min) et les
   headers de sécurité existants. La clé n'est envoyée que dans le header
   `x-goog-api-key`, jamais dans l'URL, jamais dans les logs, jamais dans une réponse.
@@ -262,6 +270,41 @@ curl -X POST http://localhost:3000/api/omega/ask \
 # {"error":"omega_upstream_error","upstreamStatus":404,
 #  "upstreamMessage":"models/gemini-3.8-flash is not found for API version v1beta, or is not supported for generateContent."}
 ```
+
+### Base de connaissances — intégrations (OMEGA AI sait brancher Messenger et X)
+
+Code `src/knowledge.js` — base figée et structurée (28 nov. 2026), compilée
+depuis la source `../omega-knowledge-source-2026-11-28.md` (Grok + Gemini +
+Rio, à l'ordre de Steve : « ne ménage rien »). 14 faits, chacun avec
+`id`, `topic`, `source` (`grok-2026-11-28` / `gemini-2026-11-28` /
+`rio-verified`), `status` (`verified` / `unverified`) et mots-clés :
+
+- **Meta / Messenger (vérifié)** : état du compte Developers (vérifié,
+  aucune app, création bloquée au dialogue mot de passe), pourquoi Meta
+  refuse le mot de passe (navigateur infonuagique = accès à risque) et les
+  4 correctifs, étapes webhook + Page (App Secret → `META_APP_SECRET`,
+  URL + `META_VERIFY_TOKEN` → Vérifier et enregistrer, Page Steve Fame
+  118880371309629 → `META_PAGE_ACCESS_TOKEN`, abonnements
+  messages + messaging_postbacks), comportement vérifié du webhook
+  (GET challenge, POST signature HMAC, limitation actuelle : réception
+  seulement, pas encore de stockage ni de réponse OMEGA), secrets requis.
+- **X (Grok — NON VÉRIFIÉ)** : offre pay-per-use, DM v2, webhook
+  X Activity + CRC, étapes OAuth 2.0 PKCE, coûts et limites — **tous
+  marqués indicatifs, à confirmer sur docs.x.com**.
+- **Relay / gateway (vérifié)** : état fame-gateway, panne Gemini 503,
+  liens des 3 apps + portail + support, connecteur X DM déjà écrit/testé.
+
+Fonctionnement : `selectKnowledge(message)` choisit les faits pertinents par
+mots-clés (plafond 8, rien pour une question sans rapport) ; le bloc est
+ajouté au prompt du modèle pour `customer_service`, `debug`, `updates` et
+pour la recherche (`research` : contexte en plus des résultats web), ainsi
+qu'aux réponses de l'autoresponder (`support.js`, `buildReplyInput`). Chaque
+fait est rendu avec son étiquette `[vérifié — …]` ou
+`[NON VÉRIFIÉ — … : indicatif, à confirmer]`, et le modèle reçoit la règle :
+présenter les faits non vérifiés comme indicatifs, jamais comme établis,
+ne jamais inventer de chiffre. Rien n'est lu en direct : la base est du
+code figé, à mettre à jour délibérément (nouvelle source + date) quand un
+fait est vérifié.
 
 ### Support automatique — `/api/support/*` (OMEGA AI répond aux clients)
 
@@ -455,12 +498,18 @@ prioritaire en production), POST/DELETE, 404 sans sous-chemin, 502 si injoignabl
 d'authentification transmis, aucune fuite de secret dans les réponses d'erreur ni
 dans le journal**, vérification Meta GET (bon/mauvais jeton), signature POST (bonne /
 mauvaise / absente / secret manquant), endpoint health, tampon d'erreurs (plafond 50),
-OMEGA AI : cascade 429 Flash → Lite, cache (hit / clé distincte / TTL expiré),
-coalescing, timeout 504, 503 sans clé, 400 app/tâche/entrée invalides, erreur
+OMEGA AI : cascade 429 **et 503** Flash → Lite (les deux en quota →
+`omega_rate_limited`, les deux en surcharge → `omega_overloaded`), cache (hit / clé distincte / TTL expiré),
+coalescing, timeout 504, 503 sans clé (sauf réponses déterministes, qui
+fonctionnent sans clé), 400 app/tâche/entrée invalides, erreur
 amont 502 avec statut + message Google (404 / 403 / corps non-JSON, 429
 inchangé), contrat
 MarketPulse (confiance 0–100 + « Pas un conseil financier », rejet sans confiance),
 erreurs jamais mises en cache, headers de sécurité, clé jamais dans une réponse ni un log,
+**base de connaissances (structure des entrées, sélection par mots-clés,
+plafond, étiquetage vérifié / non vérifié avec docs.x.com, injection dans
+les prompts `customer_service` / `debug` / `updates` / `research` et dans
+l'autoresponder, rien pour une question sans rapport)**,
 recherche web : parsing DuckDuckGo HTML (titres/URLs/extraits, liens de redirection
 `uddg`, entités HTML, plafond 5 résultats), `fetchPageText` (scripts/styles/
 commentaires enlevés, texte borné), recherche OMEGA (tâche `research` et champ
