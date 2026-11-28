@@ -15,6 +15,7 @@ const { loadConfig } = require('../src/config');
 const { OmegaClient } = require('../src/omega');
 const { searchWeb, fetchPageText, parseDuckDuckGo } = require('../src/websearch');
 const { SupportResponder, createNullGmailClient, classifyMessage } = require('../src/support');
+const { parseDirection } = require('../src/invest');
 
 let passed = 0;
 let failed = 0;
@@ -758,9 +759,9 @@ async function main() {
       queues[model] = Array.isArray(list) ? [...list] : [list];
     }
     const fetchMock = async (url, opts) => {
-      const model = url.includes('gemini-2.5-flash-lite')
-        ? 'gemini-2.5-flash-lite'
-        : 'gemini-2.5-flash';
+      const model = url.includes('gemini-3.5-flash-lite')
+        ? 'gemini-3.5-flash-lite'
+        : 'gemini-3.8-flash';
       calls.push({ url, model, headers: opts.headers || {}, body: opts.body });
       const next = (queues[model] || []).shift();
       if (typeof next === 'function') return next();
@@ -814,7 +815,7 @@ async function main() {
   });
 
   await test('omega: relay ask returns answer + model + latencyMs, cached:false', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Brouillon prêt.'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Brouillon prêt.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
       method: 'POST',
@@ -824,21 +825,21 @@ async function main() {
     });
     assert.equal(r.status, 200);
     assert.equal(r.json.answer, 'Brouillon prêt.');
-    assert.equal(r.json.model, 'gemini-2.5-flash');
+    assert.equal(r.json.model, 'gemini-3.8-flash');
     assert.equal(r.json.cached, false);
     assert.equal(typeof r.json.latencyMs, 'number');
     assert.ok(r.json.latencyMs >= 0);
     assert.equal(r.json.confidence, undefined);
     assert.equal(calls.length, 1);
-    assert.ok(calls[0].url.includes('gemini-2.5-flash'));
+    assert.ok(calls[0].url.includes('gemini-3.8-flash'));
     assert.ok(!calls[0].url.includes(FAKE_KEY), 'key must never be in the URL');
     assert.equal(calls[0].headers['x-goog-api-key'], FAKE_KEY);
   });
 
   await test('omega: cascade on 429 — Flash 429 then Lite succeeds, model = Lite', async () => {
     const { fetchMock, calls } = geminiMock({
-      'gemini-2.5-flash': [{ status: 429 }],
-      'gemini-2.5-flash-lite': ['Réponse Lite.'],
+      'gemini-3.8-flash': [{ status: 429 }],
+      'gemini-3.5-flash-lite': ['Réponse Lite.'],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -849,16 +850,16 @@ async function main() {
     });
     assert.equal(r.status, 200);
     assert.equal(r.json.answer, 'Réponse Lite.');
-    assert.equal(r.json.model, 'gemini-2.5-flash-lite');
+    assert.equal(r.json.model, 'gemini-3.5-flash-lite');
     assert.equal(calls.length, 2);
-    assert.equal(calls[0].model, 'gemini-2.5-flash');
-    assert.equal(calls[1].model, 'gemini-2.5-flash-lite');
+    assert.equal(calls[0].model, 'gemini-3.8-flash');
+    assert.equal(calls[1].model, 'gemini-3.5-flash-lite');
   });
 
   await test('omega: both models 429 returns 502 omega_rate_limited', async () => {
     const { fetchMock, calls } = geminiMock({
-      'gemini-2.5-flash': [{ status: 429 }],
-      'gemini-2.5-flash-lite': [{ status: 429 }],
+      'gemini-3.8-flash': [{ status: 429 }],
+      'gemini-3.5-flash-lite': [{ status: 429 }],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -874,14 +875,14 @@ async function main() {
 
   await test('omega: 404 upstream — Google status + message surface in 502 response', async () => {
     const { fetchMock, calls } = geminiMock({
-      'gemini-2.5-flash': [
+      'gemini-3.8-flash': [
         {
           status: 404,
           json: {
             error: {
               code: 404,
               message:
-                'models/gemini-2.5-flash is not found for API version v1beta, or is not supported for generateContent.',
+                'models/gemini-3.8-flash is not found for API version v1beta, or is not supported for generateContent.',
               status: 'NOT_FOUND',
             },
           },
@@ -900,7 +901,7 @@ async function main() {
     assert.equal(r.json.upstreamStatus, 404);
     assert.equal(
       r.json.upstreamMessage,
-      'models/gemini-2.5-flash is not found for API version v1beta, or is not supported for generateContent.'
+      'models/gemini-3.8-flash is not found for API version v1beta, or is not supported for generateContent.'
     );
     assert.equal(calls.length, 1); // UPSTREAM throws immediately, no cascade
     assert.ok(!r.body.includes(FAKE_KEY), 'key must never leak in the error response');
@@ -908,7 +909,7 @@ async function main() {
 
   await test('omega: 403 upstream — Google status + message surface in 502 response', async () => {
     const { fetchMock } = geminiMock({
-      'gemini-2.5-flash': [
+      'gemini-3.8-flash': [
         {
           status: 403,
           json: {
@@ -937,7 +938,7 @@ async function main() {
 
   await test('omega: non-JSON upstream body — status surfaces, message is empty', async () => {
     const { fetchMock } = geminiMock({
-      'gemini-2.5-flash': [{ status: 500, text: '<html><body>Service Unavailable</body></html>' }],
+      'gemini-3.8-flash': [{ status: 500, text: '<html><body>Service Unavailable</body></html>' }],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -955,10 +956,10 @@ async function main() {
 
   await test('omega: 429 with an error body still cascades (unchanged behaviour)', async () => {
     const { fetchMock, calls } = geminiMock({
-      'gemini-2.5-flash': [
+      'gemini-3.8-flash': [
         { status: 429, json: { error: { message: 'Quota exceeded for quota metric.' } } },
       ],
-      'gemini-2.5-flash-lite': ['Réponse Lite.'],
+      'gemini-3.5-flash-lite': ['Réponse Lite.'],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -969,14 +970,14 @@ async function main() {
     });
     assert.equal(r.status, 200);
     assert.equal(r.json.answer, 'Réponse Lite.');
-    assert.equal(r.json.model, 'gemini-2.5-flash-lite');
+    assert.equal(r.json.model, 'gemini-3.5-flash-lite');
     assert.equal(r.json.upstreamStatus, undefined);
     assert.equal(r.json.upstreamMessage, undefined);
     assert.equal(calls.length, 2);
   });
 
   await test('omega: cache — 2nd identical call served from cache, no 2nd fetch', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Première réponse.'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Première réponse.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const opts = {
       method: 'POST',
@@ -995,7 +996,7 @@ async function main() {
   });
 
   await test('omega: cache — different input is a different cache key', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['R1', 'R2'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['R1', 'R2'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -1011,7 +1012,7 @@ async function main() {
   });
 
   await test('omega: cache — expired TTL triggers a fresh fetch', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['V1', 'V2'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['V1', 'V2'] });
     const omega = new OmegaClient({
       apiKey: FAKE_KEY,
       timeoutMs: 5000,
@@ -1082,7 +1083,7 @@ async function main() {
   });
 
   await test('omega: no API key configured returns 503 omega_unavailable', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
     const h = createHandler({
       config: baseConfig({ geminiApiKey: '' }),
       fetchImpl: fetchMock,
@@ -1138,7 +1139,7 @@ async function main() {
 
   await test('omega marketpulse: JSON prediction returns confidence 0-100 + disclaimer', async () => {
     const { fetchMock } = geminiMock({
-      'gemini-2.5-flash': ['{"answer": "Signal haussier sur NVDA.", "confidence": 82}'],
+      'gemini-3.8-flash': ['{"answer": "Signal haussier sur NVDA.", "confidence": 82}'],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -1151,12 +1152,12 @@ async function main() {
     assert.equal(r.json.confidence, 82);
     assert.ok(r.json.confidence >= 0 && r.json.confidence <= 100);
     assert.ok(r.json.answer.includes('Pas un conseil financier'));
-    assert.equal(r.json.model, 'gemini-2.5-flash');
+    assert.equal(r.json.model, 'gemini-3.8-flash');
   });
 
   await test('omega marketpulse: disclaimer already present is not duplicated', async () => {
     const { fetchMock } = geminiMock({
-      'gemini-2.5-flash': ['{"answer": "Attendre. Pas un conseil financier.", "confidence": 45}'],
+      'gemini-3.8-flash': ['{"answer": "Attendre. Pas un conseil financier.", "confidence": 45}'],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -1171,7 +1172,7 @@ async function main() {
 
   await test('omega marketpulse: response without confidence is rejected (502)', async () => {
     const { fetchMock, calls } = geminiMock({
-      'gemini-2.5-flash': ['Signal haussier, achetez sans hésiter.'],
+      'gemini-3.8-flash': ['Signal haussier, achetez sans hésiter.'],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
@@ -1186,7 +1187,7 @@ async function main() {
 
   await test('omega: upstream 500 is never cached — retry succeeds with a 2nd fetch', async () => {
     const { fetchMock, calls } = geminiMock({
-      'gemini-2.5-flash': [{ status: 500 }, 'Succès après erreur.'],
+      'gemini-3.8-flash': [{ status: 500 }, 'Succès après erreur.'],
     });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const opts = {
@@ -1204,7 +1205,7 @@ async function main() {
   });
 
   await test('omega: security headers present on omega responses (200 + error)', async () => {
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['OK.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['OK.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const ok = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -1225,7 +1226,7 @@ async function main() {
 
   await test('omega: API key never appears in any HTTP response or log line', async () => {
     const { fetchMock } = geminiMock({
-      'gemini-2.5-flash': [
+      'gemini-3.8-flash': [
         '{"answer": "Signal haussier.", "confidence": 70}',
         'Brouillon prêt.',
       ],
@@ -1394,7 +1395,7 @@ async function main() {
       searched = query;
       return FAKE_RESULTS;
     };
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Réponse basée sur les sources.'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Réponse basée sur les sources.'] });
     const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
     const r = await omega.ask({ app: 'business_ultimum', task: 'research', input: 'prix du café en 2026' });
     assert.equal(r.answer, 'Réponse basée sur les sources.');
@@ -1418,7 +1419,7 @@ async function main() {
       searched += 1;
       return FAKE_RESULTS;
     };
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Brief prêt.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Brief prêt.'] });
     const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
     const r = await omega.ask({ app: 'business_ultimum', task: 'brief', input: 'Décision X.', research: true });
     assert.equal(searched, 1);
@@ -1432,7 +1433,7 @@ async function main() {
       searched += 1;
       return FAKE_RESULTS;
     };
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Brouillon prêt.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Brouillon prêt.'] });
     const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
     const r = await omega.ask({ app: 'relay', task: 'triage', input: 'Message test.' });
     assert.equal(searched, 0);
@@ -1441,7 +1442,7 @@ async function main() {
   });
 
   await test('omega research: search failure or empty results never blocks the answer', async () => {
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Réponse sans sources.', 'Réponse sans sources.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Réponse sans sources.', 'Réponse sans sources.'] });
     const failing = new OmegaClient({
       apiKey: FAKE_KEY,
       fetchImpl: fetchMock,
@@ -1468,7 +1469,7 @@ async function main() {
       searched += 1;
       return FAKE_RESULTS;
     };
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['R1', 'R2'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['R1', 'R2'] });
     const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
     const r1 = await omega.ask({ app: 'relay', task: 'triage', input: 'Même question.', research: true });
     const r2 = await omega.ask({ app: 'relay', task: 'triage', input: 'Même question.' });
@@ -1904,7 +1905,7 @@ async function main() {
   // only, deterministic escalation (refund / password / banking / money /
   // phishing), no invented figures. Fake Gemini, no network.
   function csOmega(answerText) {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': [answerText] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': [answerText] });
     const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock });
     return { omega, calls };
   }
@@ -1918,7 +1919,7 @@ async function main() {
     const { omega, calls } = csOmega('Le plan Pro est à 9,99 $/mois, essai gratuit 14 jours.');
     const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Combien coûte le plan Pro ?' });
     assert.equal(r.answer, 'Le plan Pro est à 9,99 $/mois, essai gratuit 14 jours.');
-    assert.equal(r.model, 'gemini-2.5-flash');
+    assert.equal(r.model, 'gemini-3.8-flash');
     assert.equal(calls.length, 1);
     const prompt = modelInputText(calls);
     assert.ok(prompt.includes('Solo 4,99'), 'frozen Relay prices in the prompt');
@@ -2098,7 +2099,7 @@ async function main() {
   });
 
   await test('omega customer_service HTTP: object input works through /api/omega/ask', async () => {
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Le plan Pro est à 9,99 $/mois.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Le plan Pro est à 9,99 $/mois.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -2110,7 +2111,7 @@ async function main() {
   });
 
   await test('omega customer_service HTTP: object input with an invalid product returns 400', async () => {
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -2122,7 +2123,7 @@ async function main() {
   });
 
   await test('omega customer_service HTTP: escalation returns the deterministic reply (200, no model call)', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -2136,7 +2137,7 @@ async function main() {
   });
 
   await test('omega updates HTTP: no version data returns the no-info reply (200, no model call)', async () => {
-    const { fetchMock, calls } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -2149,7 +2150,7 @@ async function main() {
   });
 
   await test('omega HTTP: object input without text returns 400', async () => {
-    const { fetchMock } = geminiMock({ 'gemini-2.5-flash': ['Ne doit pas être appelé.'] });
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
     const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
     const r = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -2158,6 +2159,389 @@ async function main() {
     });
     assert.equal(r.status, 400);
     assert.equal(r.json.error, 'invalid_omega_request');
+  });
+
+  // ---------- Investissement automatique OMEGA AI ----------
+  // Fake NDAX connector: routes by URL suffix. `state` is mutable so
+  // one test can change the portfolio value between two runs.
+  function ndaxMock(state = {}) {
+    const calls = [];
+    const st = {
+      portfolioValue: state.portfolioValue !== undefined ? state.portfolioValue : 10000,
+      positions: state.positions || [],
+      evaluate: state.evaluate || null,
+    };
+    const fetchMock = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, body });
+      const json = (status, obj) => ({
+        status,
+        ok: status >= 200 && status < 300,
+        headers: { get: () => 'application/json' },
+        json: async () => obj,
+        text: async () => JSON.stringify(obj),
+      });
+      if (url.includes('/auto/enable')) return json(200, { autoTradingEnabled: true });
+      if (url.includes('/auto/disable')) return json(200, { autoTradingEnabled: false });
+      if (url.includes('/account')) {
+        return json(200, { currency: 'CAD', portfolio_value: st.portfolioValue });
+      }
+      if (url.includes('/positions')) return json(200, st.positions);
+      if (url.includes('/signals/evaluate')) {
+        if (typeof st.evaluate === 'function') return st.evaluate(body, json);
+        return json(201, { allowed: true, orderId: 'paper-1', executionMode: 'paper' });
+      }
+      return json(404, { error: 'not_found' });
+    };
+    return { fetchMock, calls, state: st };
+  }
+
+  // Fake OMEGA: signals map an asset to { answer, confidence } or an Error.
+  function omegaSignalFake(signals) {
+    const calls = [];
+    return {
+      calls,
+      async ask({ input }) {
+        calls.push({ input });
+        const m = String(input || '').match(/Évalue ([A-Z0-9]+)/);
+        const asset = m ? m[1] : 'BTC';
+        const s = signals[asset];
+        if (s instanceof Error) throw s;
+        if (!s) {
+          return { answer: 'ATTENDRE — rien à faire.', confidence: 50, model: 'fake', cached: false, latencyMs: 0 };
+        }
+        return { answer: s.answer, confidence: s.confidence, model: 'fake', cached: false, latencyMs: 0 };
+      },
+    };
+  }
+
+  function investSetup({ signals = {}, ndaxState = {} } = {}) {
+    const ndax = ndaxMock(ndaxState);
+    const omega = omegaSignalFake(signals);
+    const h = createHandler({
+      config: baseConfig(),
+      errors: new ErrorBuffer(),
+      omega,
+      fetchImpl: ndax.fetchMock,
+    });
+    return { h, ndax, omega };
+  }
+
+  async function investEnable(h, assets) {
+    return call(h, {
+      method: 'POST', url: '/api/invest/auto',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(assets === undefined ? { enabled: true } : { enabled: true, assets }),
+    });
+  }
+
+  async function investRun(h, body) {
+    return call(h, {
+      method: 'POST', url: '/api/invest/auto/run',
+      headers: { 'content-type': 'application/json' },
+      body: body === undefined ? '' : JSON.stringify(body),
+    });
+  }
+
+  await test('invest: direction parsing (unit)', async () => {
+    assert.equal(parseDirection('ACHETER — momentum.'), 'buy');
+    assert.equal(parseDirection('VENDRE — trop haut.'), 'sell');
+    assert.equal(parseDirection('ATTENDRE — latéral.'), 'hold');
+    assert.equal(parseDirection('Buy the dip.'), 'buy');
+    assert.equal(parseDirection('Le marché est incertain.'), 'hold');
+    assert.equal(parseDirection(''), 'hold');
+  });
+
+  await test('invest: auto OFF by default — status false, run refused, no order call', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
+    });
+    const s = await call(h, { method: 'GET', url: '/api/invest/auto/status' });
+    assert.equal(s.status, 200);
+    assert.equal(s.json.enabled, false);
+    assert.deepEqual(s.json.assets, ['BTC']);
+    assert.equal(s.json.killSwitch, false);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ran, false);
+    assert.equal(r.json.reason, 'auto_disabled');
+    assert.deepEqual(r.json.results, []);
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+  });
+
+  await test('invest: enable/disable syncs the connector switch', async () => {
+    const { h, ndax } = investSetup();
+    const on = await investEnable(h, ['BTC', 'ETH']);
+    assert.equal(on.status, 200);
+    assert.equal(on.json.enabled, true);
+    assert.deepEqual(on.json.assets, ['BTC', 'ETH']);
+    assert.ok(ndax.calls.some((c) => c.url.includes('/auto/enable') && c.method === 'POST'));
+    const off = await call(h, {
+      method: 'POST', url: '/api/invest/auto',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(off.status, 200);
+    assert.equal(off.json.enabled, false);
+    assert.ok(ndax.calls.some((c) => c.url.includes('/auto/disable') && c.method === 'POST'));
+  });
+
+  await test('invest: enable fails when the connector is unreachable — stays disabled', async () => {
+    const fetchMock = async (url) => {
+      if (url.includes('/auto/enable')) throw new Error('connect ECONNREFUSED');
+      return {
+        status: 404, ok: false,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ error: 'not_found' }),
+        text: async () => '{"error":"not_found"}',
+      };
+    };
+    const h = createHandler({
+      config: baseConfig(),
+      errors: new ErrorBuffer(),
+      omega: omegaSignalFake({}),
+      fetchImpl: fetchMock,
+    });
+    const r = await investEnable(h);
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'ndax_unreachable');
+    const s = await call(h, { method: 'GET', url: '/api/invest/auto/status' });
+    assert.equal(s.json.enabled, false);
+  });
+
+  await test('invest: cycle with confidence 80 places a paper order', async () => {
+    const { h, ndax, omega } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum haussier.', confidence: 80 } },
+    });
+    const on = await investEnable(h, ['BTC']);
+    assert.equal(on.status, 200);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ran, true);
+    assert.equal(r.json.results.length, 1);
+    const res = r.json.results[0];
+    assert.equal(res.asset, 'BTC');
+    assert.equal(res.action, 'buy');
+    assert.equal(res.confidence, 80);
+    assert.equal(res.allowed, true);
+    assert.equal(res.orderId, 'paper-1');
+    const evalCall = ndax.calls.find((c) => c.url.includes('/signals/evaluate'));
+    assert.ok(evalCall, 'evaluate called');
+    assert.equal(evalCall.body.symbol, 'BTC');
+    assert.equal(evalCall.body.direction, 'bullish');
+    assert.equal(evalCall.body.confidence, 80);
+    assert.equal(evalCall.body.execution_mode, 'paper');
+    assert.equal(evalCall.body.priceHint, 95000);
+    assert.ok(evalCall.body.qty > 0);
+    assert.ok(evalCall.body.qty * 95000 <= 1000.001, 'order stays within 10% of the portfolio');
+    assert.ok(omega.calls[0].input.includes('BTC'));
+  });
+
+  await test('invest: confidence 70 places no order', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — timide.', confidence: 70 } },
+    });
+    await investEnable(h, ['BTC']);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.json.results[0].reason, 'confidence_below_minimum');
+    assert.equal(r.json.results[0].confidence, 70);
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+  });
+
+  await test('invest: buy at a 10% position is refused (no headroom)', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — encore.', confidence: 85 } },
+      ndaxState: { positions: [{ symbol: 'BTC', qty: 0.01, market_value: 1000 }] },
+    });
+    await investEnable(h, ['BTC']);
+    const r = await investRun(h, { prices: { BTC: 100000 } });
+    assert.equal(r.json.results[0].reason, 'position_exceeds_max_pct');
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+  });
+
+  await test('invest: kill switch blocks the cycle and manual orders, not reads', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
+    });
+    await investEnable(h, ['BTC']);
+    const kill = await call(h, {
+      method: 'POST', url: '/api/invest/auto/kill',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(kill.status, 200);
+    assert.equal(kill.json.killSwitch, true);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.json.ran, false);
+    assert.equal(r.json.reason, 'kill_switch_on');
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+    const manual = await call(h, {
+      method: 'POST', url: '/api/ndax/orders',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ symbol: 'BTC', side: 'buy', qty: 0.01 }),
+    });
+    assert.equal(manual.status, 403);
+    assert.equal(manual.json.error, 'invest_kill_switch_on');
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/orders')).length, 0);
+    const read = await call(h, { method: 'GET', url: '/api/ndax/account' });
+    assert.equal(read.status, 200);
+    const off = await call(h, {
+      method: 'POST', url: '/api/invest/auto/kill',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(off.json.killSwitch, false);
+  });
+
+  await test('invest: daily loss -2% blocks the cycle', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
+    });
+    await investEnable(h, ['BTC']);
+    const first = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(first.json.ran, true);
+    assert.equal(first.json.results[0].allowed, true);
+    ndax.state.portfolioValue = 9700; // -3% since the first read today
+    const evalBefore = ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length;
+    const second = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(second.json.ran, false);
+    assert.equal(second.json.reason, 'daily_loss_limit');
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, evalBefore);
+  });
+
+  await test('invest: live order is refused with 403', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
+    });
+    await investEnable(h, ['BTC']);
+    const r1 = await investRun(h, { executionMode: 'live', prices: { BTC: 95000 } });
+    assert.equal(r1.status, 403);
+    assert.equal(r1.json.error, 'live_not_unlocked');
+    const r2 = await investRun(h, { live: true, prices: { BTC: 95000 } });
+    assert.equal(r2.status, 403);
+    assert.equal(r2.json.error, 'live_not_unlocked');
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+  });
+
+  await test('invest: decision journal records signals without amounts', async () => {
+    const { h } = investSetup({
+      signals: {
+        BTC: { answer: 'ACHETER — momentum.', confidence: 80 },
+        ETH: { answer: 'ATTENDRE — latéral.', confidence: 85 },
+      },
+    });
+    await investEnable(h, ['BTC', 'ETH']);
+    const r = await investRun(h, { prices: { BTC: 95000, ETH: 3200 } });
+    assert.equal(r.json.results[0].action, 'buy');
+    assert.equal(r.json.results[1].action, 'hold');
+    const s = await call(h, { method: 'GET', url: '/api/invest/auto/status' });
+    assert.ok(s.json.log.length >= 2);
+    const buy = s.json.log.find((e) => e.asset === 'BTC');
+    assert.equal(buy.action, 'buy');
+    assert.equal(buy.confidence, 80);
+    assert.equal(buy.orderId, 'paper-1');
+    assert.ok(!JSON.stringify(s.json.log).includes('10000'), 'no portfolio amount in the journal');
+    assert.ok(!JSON.stringify(s.json.log).includes('95000'), 'no price in the journal');
+  });
+
+  await test('invest: no price and no position skips without calling OMEGA', async () => {
+    const { h, omega, ndax } = investSetup({
+      signals: { ETH: { answer: 'ACHETER — momentum.', confidence: 80 } },
+    });
+    await investEnable(h, ['ETH']);
+    const r = await investRun(h, {});
+    assert.equal(r.json.results[0].reason, 'no_price');
+    assert.equal(omega.calls.length, 0);
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+  });
+
+  await test('invest: sell without a position is skipped', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'VENDRE — sommet.', confidence: 90 } },
+    });
+    await investEnable(h, ['BTC']);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.json.results[0].reason, 'no_position');
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 0);
+  });
+
+  await test('invest: sell with a position places a paper sell order', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'VENDRE — sommet.', confidence: 88 } },
+      ndaxState: { positions: [{ symbol: 'BTC', qty: 0.02, market_value: 1900 }] },
+    });
+    await investEnable(h, ['BTC']);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.json.results[0].action, 'sell');
+    assert.equal(r.json.results[0].allowed, true);
+    const evalCall = ndax.calls.find((c) => c.url.includes('/signals/evaluate'));
+    assert.equal(evalCall.body.direction, 'bearish');
+    assert.equal(evalCall.body.qty, 0.02);
+    assert.equal(evalCall.body.execution_mode, 'paper');
+  });
+
+  await test('invest: run without prices uses the position price', async () => {
+    const { h, ndax } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
+      ndaxState: { positions: [{ symbol: 'BTC', qty: 0.01, market_value: 950 }] },
+    });
+    await investEnable(h, ['BTC']);
+    const r = await investRun(h, {});
+    assert.equal(r.json.results[0].allowed, true);
+    const evalCall = ndax.calls.find((c) => c.url.includes('/signals/evaluate'));
+    assert.equal(evalCall.body.priceHint, 95000);
+  });
+
+  await test('invest: OMEGA error is recorded and the cycle continues', async () => {
+    const { h, ndax } = investSetup({
+      signals: {
+        BTC: new Error('gemini down'),
+        ETH: { answer: 'ACHETER — momentum.', confidence: 80 },
+      },
+    });
+    await investEnable(h, ['BTC', 'ETH']);
+    const r = await investRun(h, { prices: { BTC: 95000, ETH: 3200 } });
+    assert.equal(r.json.ran, true);
+    assert.equal(r.json.results[0].reason, 'omega_error');
+    assert.equal(r.json.results[1].allowed, true);
+    assert.equal(ndax.calls.filter((c) => c.url.includes('/signals/evaluate')).length, 1);
+  });
+
+  await test('invest: invalid enable and kill bodies return 400', async () => {
+    const { h } = investSetup();
+    const bad1 = await call(h, {
+      method: 'POST', url: '/api/invest/auto',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: 'yes' }),
+    });
+    assert.equal(bad1.status, 400);
+    assert.equal(bad1.json.error, 'invalid_invest_request');
+    const bad2 = await investEnable(h, ['btc!']);
+    assert.equal(bad2.status, 400);
+    const bad3 = await investEnable(h, []);
+    assert.equal(bad3.status, 400);
+    const bad4 = await call(h, {
+      method: 'POST', url: '/api/invest/auto/kill',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: 'x' }),
+    });
+    assert.equal(bad4.status, 400);
+    assert.equal(bad4.json.error, 'invalid_kill_request');
+  });
+
+  await test('invest: connector-refused order is recorded with its reason', async () => {
+    const { h } = investSetup({
+      signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
+      ndaxState: {
+        evaluate: (body, json) =>
+          json(403, { allowed: false, blockReason: 'confidence_below_minimum', detail: 'connector-side check' }),
+      },
+    });
+    await investEnable(h, ['BTC']);
+    const r = await investRun(h, { prices: { BTC: 95000 } });
+    assert.equal(r.json.results[0].allowed, false);
+    assert.equal(r.json.results[0].reason, 'confidence_below_minimum');
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);
