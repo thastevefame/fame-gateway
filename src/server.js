@@ -23,6 +23,7 @@ server.listen(config.port, () => {
       port: config.port,
       paperOnly: true,
       alpacaLocalUrl: config.alpacaLocalUrl,
+      ndaxUpstream: config.ndaxBaseUrl || config.ndaxLocalUrl,
       ownerEmailsConfigured: config.ownerEmails.size,
       metaWebhookConfigured: Boolean(config.metaVerifyToken && config.metaAppSecret),
     })

@@ -7,9 +7,16 @@
  *  GET  /api/health            — service health (paperOnly: true)
  *  POST /api/session/role      — {email, assignedRole} -> {role, lifetimeFree, paywall}
  *  /api/alpaca/*               — proxy to the local Alpaca PAPER connector (paper only)
+ *  /api/ndax/*                 — proxy to the NDAX connector (paper only;
+ *                               live double lock stays in the connector)
  *  GET  /api/webhooks/meta     — Meta hub verification (hub.mode / verify_token / challenge)
  *  POST /api/webhooks/meta     — Meta signed webhook (X-Hub-Signature-256, HMAC SHA-256)
- *  POST /api/omega/ask        — OMEGA AI (Gemini cascade + cache + coalescing)
+ *  POST /api/omega/ask        — OMEGA AI (Gemini cascade + cache + coalescing,
+ *                               task 'research' or research:true = web search first)
+ *  GET  /api/support/status   — support autoresponder: mailbox connected?,
+ *                               kill switch, counters, recent journal
+ *  POST /api/support/check    — run one inbox check (OMEGA AI auto-replies)
+ *  POST /api/support/kill     — {enabled: bool} kill switch on/off
  *  GET  /api/debug/errors      — last 50 errors (in-memory ring buffer, no secrets)
  *
  * Security: secrets only from env; nothing secret is logged (emails are masked,
@@ -21,6 +28,7 @@ const crypto = require('node:crypto');
 const { ErrorBuffer } = require('./errors');
 const { resolveRole, maskEmail } = require('./roles');
 const { OmegaClient, OmegaError, APPS: OMEGA_APPS } = require('./omega');
+const { SupportResponder, createNullGmailClient } = require('./support');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
@@ -138,7 +146,7 @@ function signaturesMatch(expected, actual) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createHandler({ config, fetchImpl, errors, omega } = {}) {
+function createHandler({ config, fetchImpl, errors, omega, support } = {}) {
   const fetchFn = fetchImpl || globalThis.fetch;
   const errorBuffer = errors || new ErrorBuffer();
   const rateLimiter = createRateLimiter();
@@ -153,18 +161,29 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
       timeoutMs: config.omegaTimeoutMs || 8000,
       fetchImpl: fetchFn,
     });
+  // Support autoresponder — OMEGA AI auto-replies to
+  // famesoftwaresupport@gmail.com (Steve's decision: automatic replies).
+  // Default Gmail client is the NULL client (connected: false, never
+  // sends); the real Gmail OAuth client is wired later, never here.
+  const supportResponder =
+    support || new SupportResponder({ gmail: createNullGmailClient(), omega: omegaClient });
 
-  function fail(res, req, status, message, extraHeaders = {}) {
+  function fail(res, req, status, message, extraHeaders = {}, extraFields = {}) {
     errorBuffer.push({ method: req.method, path: req.url, status, message });
-    sendJson(res, status, { error: message }, extraHeaders);
+    sendJson(res, status, { error: message, ...extraFields }, extraHeaders);
   }
 
-  async function handleAlpacaProxy(req, res, url) {
-    // /api/alpaca/<path> -> <ALPACA_LOCAL_URL>/<path>?<query>  (paper only)
-    const stripped = url.pathname.replace(/^\/api\/alpaca/, '') || '/';
+  async function handleBrokerProxy(req, res, url, broker) {
+    // /api/<name>/<path> -> <baseUrl>/<path>?<query>  (paper only)
+    // The gateway holds no broker credentials and forwards no auth
+    // header: only content-type is copied, plus accept: application/json.
+    // The connector enforces its own rules (paper default, live double
+    // lock, guardrails) — the gateway never unlocks live and never
+    // rewrites the request.
+    const stripped = url.pathname.replace(new RegExp(`^/api/${broker.name}`), '') || '/';
     if (stripped === '/' && req.method === 'GET' && url.search === '') {
       // No sub-path: point the caller at the connector health endpoint.
-      return fail(res, req, 404, 'alpaca_path_required');
+      return fail(res, req, 404, broker.pathRequired);
     }
 
     // GET cache (5 s TTL): method + path + query is the key. Errors
@@ -180,7 +199,7 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
       }
     }
 
-    const target = config.alpacaLocalUrl + stripped + url.search;
+    const target = broker.baseUrl + stripped + url.search;
 
     let body;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -195,11 +214,11 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
     // Upstream timeout: AbortSignal.timeout aborts the real fetch, and
     // the Promise.race covers fetch implementations that ignore the
     // signal (e.g. a mock that never resolves). Both paths -> 504.
-    const timeoutMs = config.alpacaTimeoutMs || 10000;
+    const timeoutMs = broker.timeoutMs || 10000;
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
       timeoutId = setTimeout(() => {
-        const err = new Error('alpaca fetch timed out');
+        const err = new Error(`${broker.name} fetch timed out`);
         err.name = 'TimeoutError';
         reject(err);
       }, timeoutMs);
@@ -219,9 +238,9 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
     } catch (err) {
       clearTimeout(timeoutId);
       if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-        return fail(res, req, 504, 'alpaca_timeout');
+        return fail(res, req, 504, broker.timeout);
       }
-      return fail(res, req, 502, 'alpaca_unreachable');
+      return fail(res, req, 502, broker.unreachable);
     }
     clearTimeout(timeoutId);
 
@@ -313,12 +332,27 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
     }
     const app = typeof body.app === 'string' ? body.app : '';
     const task = typeof body.task === 'string' ? body.task : '';
-    const input = typeof body.input === 'string' ? body.input : '';
-    if (!OMEGA_APPS.includes(app) || !task.trim() || !input.trim()) {
+    // Input may be a string, or an object { text, product?, log?, version? }
+    // (customer-service tasks). Anything else is rejected below.
+    const input =
+      typeof body.input === 'string' ||
+      (body.input && typeof body.input === 'object' && !Array.isArray(body.input))
+        ? body.input
+        : '';
+    // Optional research flag: true triggers a web search before the model
+    // call (same as task === 'research'). Any non-boolean value = false.
+    const research = body.research === true;
+    const inputText = typeof input === 'string' ? input : input && input.text;
+    if (
+      !OMEGA_APPS.includes(app) ||
+      !task.trim() ||
+      typeof inputText !== 'string' ||
+      !inputText.trim()
+    ) {
       return fail(res, req, 400, 'invalid_omega_request');
     }
     try {
-      const result = await omegaClient.ask({ app, task, input });
+      const result = await omegaClient.ask({ app, task, input, research });
       // Log metadata only — never the input, the answer, or the key.
       console.log(
         JSON.stringify({
@@ -334,6 +368,11 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
     } catch (err) {
       if (err && err instanceof OmegaError) {
         switch (err.code) {
+          case 'INVALID_APP':
+          case 'INVALID_TASK':
+          case 'INVALID_INPUT':
+          case 'INVALID_PRODUCT':
+            return fail(res, req, 400, 'invalid_omega_request');
           case 'UNAVAILABLE':
             return fail(res, req, 503, 'omega_unavailable');
           case 'TIMEOUT':
@@ -342,12 +381,54 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
             return fail(res, req, 502, 'omega_rate_limited');
           case 'NO_CONFIDENCE':
             return fail(res, req, 502, 'omega_invalid_response');
+          case 'UPSTREAM':
+            // Surface why Google refused (status + error.message) so
+            // the caller can diagnose — e.g. 404 NOT_FOUND = model or
+            // API version unknown, 403 = key invalid. The key is never
+            // exposed.
+            return fail(res, req, 502, 'omega_upstream_error', {}, {
+              upstreamStatus:
+                typeof err.upstreamStatus === 'number' ? err.upstreamStatus : null,
+              upstreamMessage:
+                typeof err.upstreamMessage === 'string' ? err.upstreamMessage : '',
+            });
           default:
             return fail(res, req, 502, 'omega_upstream_error');
         }
       }
       throw err;
     }
+  }
+
+  async function handleSupportCheck(req, res) {
+    try {
+      const result = await supportResponder.checkInbox();
+      // Log metadata only — never message content, never a full address.
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'support_check',
+          checked: result.checked,
+          replied: result.replied,
+          skipped: result.skipped,
+          flagged: result.flagged,
+          killSwitch: result.killSwitch,
+        })
+      );
+      return sendJson(res, 200, result);
+    } catch {
+      return fail(res, req, 500, 'support_check_failed');
+    }
+  }
+
+  async function handleSupportKill(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object' || typeof body.enabled !== 'boolean') {
+      return fail(res, req, 400, 'invalid_kill_request');
+    }
+    const killSwitch = supportResponder.setKillSwitch(body.enabled);
+    return sendJson(res, 200, { killSwitch });
   }
 
   async function handler(req, res) {
@@ -379,7 +460,26 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
         return await handleRole(req, res);
       }
       if (path === '/api/alpaca' || path.startsWith('/api/alpaca/')) {
-        return await handleAlpacaProxy(req, res, url);
+        return await handleBrokerProxy(req, res, url, {
+          name: 'alpaca',
+          baseUrl: config.alpacaLocalUrl,
+          timeoutMs: config.alpacaTimeoutMs || 10000,
+          pathRequired: 'alpaca_path_required',
+          timeout: 'alpaca_timeout',
+          unreachable: 'alpaca_unreachable',
+        });
+      }
+      if (path === '/api/ndax' || path.startsWith('/api/ndax/')) {
+        return await handleBrokerProxy(req, res, url, {
+          name: 'ndax',
+          // Production URL (NDAX_BASE_URL, ex. https://ndax-connector.fly.dev)
+          // wins when set; otherwise the local connector (NDAX_LOCAL_URL).
+          baseUrl: config.ndaxBaseUrl || config.ndaxLocalUrl,
+          timeoutMs: config.ndaxTimeoutMs || 10000,
+          pathRequired: 'ndax_path_required',
+          timeout: 'ndax_timeout',
+          unreachable: 'ndax_unreachable',
+        });
       }
       if (req.method === 'GET' && path === '/api/webhooks/meta') {
         return handleMetaGet(req, res, url);
@@ -389,6 +489,15 @@ function createHandler({ config, fetchImpl, errors, omega } = {}) {
       }
       if (req.method === 'POST' && path === '/api/omega/ask') {
         return await handleOmega(req, res);
+      }
+      if (req.method === 'GET' && path === '/api/support/status') {
+        return sendJson(res, 200, supportResponder.status());
+      }
+      if (req.method === 'POST' && path === '/api/support/check') {
+        return await handleSupportCheck(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/support/kill') {
+        return await handleSupportKill(req, res);
       }
       if (req.method === 'GET' && path === '/api/debug/errors') {
         return sendJson(res, 200, { errors: errorBuffer.list() });
