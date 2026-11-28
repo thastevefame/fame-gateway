@@ -15,6 +15,7 @@ const { loadConfig } = require('../src/config');
 const { OmegaClient } = require('../src/omega');
 const { searchWeb, fetchPageText, parseDuckDuckGo } = require('../src/websearch');
 const { SupportResponder, createNullGmailClient, classifyMessage } = require('../src/support');
+const { KNOWLEDGE, SOURCES, STATUSES, selectKnowledge, formatKnowledge, knowledgeBlock } = require('../src/knowledge');
 const { parseDirection } = require('../src/invest');
 
 let passed = 0;
@@ -2159,6 +2160,312 @@ async function main() {
     });
     assert.equal(r.status, 400);
     assert.equal(r.json.error, 'invalid_omega_request');
+  });
+
+  // ---------- OMEGA AI knowledge base (Grok + Gemini + Rio, 28 nov. 2026) ----------
+  // Frozen integration facts, each tagged source + verified/unverified.
+  // Unverified figures stay labelled indicative. Selection is keyword-based
+  // on the user message; nothing is injected for unrelated questions.
+
+  await test('knowledge: every entry has id, topic, source, status, keywords and text', async () => {
+    assert.ok(KNOWLEDGE.length >= 10, 'knowledge base must not be empty');
+    const ids = new Set();
+    for (const entry of KNOWLEDGE) {
+      assert.equal(typeof entry.id, 'string');
+      assert.ok(entry.id.length > 0);
+      assert.ok(!ids.has(entry.id), 'duplicate id: ' + entry.id);
+      ids.add(entry.id);
+      assert.equal(typeof entry.topic, 'string');
+      assert.ok(SOURCES.includes(entry.source), 'unknown source: ' + entry.source);
+      assert.ok(STATUSES.includes(entry.status), 'unknown status: ' + entry.status);
+      assert.ok(Array.isArray(entry.keywords) && entry.keywords.length > 0, 'no keywords: ' + entry.id);
+      assert.equal(typeof entry.text, 'string');
+      assert.ok(entry.text.length > 20, 'text too short: ' + entry.id);
+    }
+  });
+
+  await test('knowledge: Messenger question selects the verified webhook steps', async () => {
+    const selected = selectKnowledge('Comment connecter Messenger à Relay ?');
+    assert.ok(selected.some((e) => e.id === 'meta-webhook-steps'), 'webhook steps not selected');
+    assert.ok(selected.every((e) => e.topic === 'meta'), 'only meta entries expected');
+    assert.ok(selected.every((e) => e.status === 'verified'), 'meta webhook steps are verified');
+  });
+
+  await test('knowledge: password-refused question selects the password fixes', async () => {
+    const selected = selectKnowledge('Meta refuse mon mot de passe, que faire ?');
+    assert.ok(selected.some((e) => e.id === 'meta-password-fixes'), 'password fixes not selected');
+    assert.ok(selected.some((e) => e.id === 'meta-password-why'), 'password explanation not selected');
+  });
+
+  await test('knowledge: X pricing question selects unverified X cost facts only', async () => {
+    const selected = selectKnowledge('Quels sont les tarifs de l’API X pour les DM ?');
+    assert.ok(selected.some((e) => e.id === 'x-costs'), 'X costs not selected');
+    assert.ok(selected.every((e) => e.status === 'unverified'), 'X facts must be unverified');
+    assert.ok(selected.every((e) => e.topic === 'x'), 'only X entries expected');
+  });
+
+  await test('knowledge: unrelated price question selects nothing (no generic keywords)', async () => {
+    assert.deepEqual(selectKnowledge('Combien coûte le plan Pro de Relay ?'), []);
+    assert.deepEqual(selectKnowledge('Quels sont vos tarifs ?'), []);
+    assert.deepEqual(selectKnowledge(''), []);
+  });
+
+  await test('knowledge: format labels unverified facts as indicative with docs.x.com', async () => {
+    const costs = KNOWLEDGE.find((e) => e.id === 'x-costs');
+    const rendered = formatKnowledge([costs]);
+    assert.ok(rendered.includes('NON VÉRIFIÉ'), 'unverified tag missing');
+    assert.ok(rendered.includes('Grok'), 'source missing');
+    assert.ok(rendered.includes('docs.x.com'), 'confirmation source missing');
+    assert.ok(rendered.includes('indicatif'), 'indicative label missing');
+    assert.ok(rendered.includes('0,015'), 'figure kept in the fact');
+    const verified = KNOWLEDGE.find((e) => e.id === 'meta-webhook-steps');
+    const renderedVerified = formatKnowledge([verified]);
+    assert.ok(renderedVerified.includes('[vérifié — '), 'verified tag missing');
+    assert.ok(!renderedVerified.includes('NON VÉRIFIÉ'), 'verified fact must not carry the unverified tag');
+  });
+
+  await test('knowledge: limit caps the number of entries', async () => {
+    const many = selectKnowledge('webhook meta messenger');
+    assert.ok(many.length > 2, 'expected several matches for a broad query');
+    assert.equal(selectKnowledge('webhook meta messenger', { limit: 2 }).length, 2);
+    assert.ok(selectKnowledge('webhook meta messenger').length <= 8, 'default cap is 8');
+  });
+
+  await test('knowledge: knowledgeBlock is empty when nothing matches', async () => {
+    assert.equal(knowledgeBlock('Combien coûte le plan Pro ?'), '');
+    const block = knowledgeBlock('Comment brancher Messenger ?');
+    assert.ok(block.includes('BASE DE CONNAISSANCES'), 'block header missing');
+    assert.ok(block.includes('RÈGLE CONNAISSANCES'), 'model rule missing');
+    assert.ok(!block.includes('0,015'), 'no X facts for a Messenger question');
+    assert.ok(!block.includes('- [NON VÉRIFIÉ'), 'no unverified entry for a Messenger question');
+  });
+
+  await test('omega customer_service: Messenger question gets verified knowledge in the prompt', async () => {
+    const { omega, calls } = csOmega('Voici comment brancher Messenger.');
+    const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Comment connecter Messenger à Relay ?' });
+    assert.equal(r.answer, 'Voici comment brancher Messenger.');
+    assert.equal(calls.length, 1);
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('BASE DE CONNAISSANCES'), 'knowledge block missing from the prompt');
+    assert.ok(prompt.includes('META_VERIFY_TOKEN'), 'webhook facts missing');
+    assert.ok(prompt.includes('hub.challenge'), 'challenge fact missing');
+    assert.ok(prompt.includes('118880371309629'), 'Page ID missing');
+    assert.ok(prompt.includes('[vérifié'), 'verified tag missing');
+  });
+
+  await test('omega customer_service: X question gets unverified-labelled knowledge (indicative prices)', async () => {
+    const { omega, calls } = csOmega('Les tarifs X sont indicatifs.');
+    const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Quels sont les tarifs de l’API X pour les DM ?' });
+    assert.equal(r.answer, 'Les tarifs X sont indicatifs.');
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('BASE DE CONNAISSANCES'), 'knowledge block missing');
+    assert.ok(prompt.includes('0,015'), 'X price missing from the prompt');
+    assert.ok(prompt.includes('NON VÉRIFIÉ'), 'unverified tag missing');
+    assert.ok(prompt.includes('docs.x.com'), 'confirmation source missing');
+    assert.ok(prompt.includes('indicatif'), 'indicative label missing');
+    assert.ok(prompt.includes('jamais comme des faits établis'), 'model rule missing');
+  });
+
+  await test('omega customer_service: unrelated question gets no knowledge block', async () => {
+    const { omega, calls } = csOmega('Le plan Pro est à 9,99 $/mois.');
+    await omega.ask({ app: 'relay', task: 'customer_service', input: 'Combien coûte le plan Pro ?' });
+    assert.ok(!modelInputText(calls).includes('BASE DE CONNAISSANCES'), 'knowledge must not leak into unrelated prompts');
+  });
+
+  await test('omega debug: webhook bug question gets knowledge in the prompt', async () => {
+    const { omega, calls } = csOmega('Vérifiez le jeton de vérification.');
+    const r = await omega.ask({ app: 'relay', task: 'debug', input: 'Le webhook Meta ne reçoit rien, que vérifier ?' });
+    assert.equal(r.answer, 'Vérifiez le jeton de vérification.');
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('BASE DE CONNAISSANCES'), 'knowledge block missing');
+    assert.ok(prompt.includes('hub.challenge'), 'challenge fact missing');
+    assert.ok(prompt.includes('META_APP_SECRET'), 'app secret fact missing');
+  });
+
+  await test('omega updates: version + integration question gets knowledge', async () => {
+    const { omega, calls } = csOmega('Le webhook est branché.');
+    const r = await omega.ask({
+      app: 'relay',
+      task: 'updates',
+      input: { text: 'Quoi de neuf pour le webhook Messenger ?', version: { current: '1.2.0', available: '1.3.0' } },
+    });
+    assert.equal(r.answer, 'Le webhook est branché.');
+    assert.ok(modelInputText(calls).includes('hub.challenge'), 'knowledge missing from the updates prompt');
+  });
+
+  await test('omega research: research task gets knowledge as context, plus web sources', async () => {
+    const searchFn = async () => FAKE_RESULTS;
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Réponse basée sur les sources.'] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock, searchFn });
+    const r = await omega.ask({ app: 'relay', task: 'research', input: 'Comment brancher Messenger à Relay ?' });
+    assert.equal(r.answer, 'Réponse basée sur les sources.');
+    assert.equal(r.sources.length, 2);
+    const prompt = modelInputText(calls);
+    assert.ok(prompt.includes('Alpha & Omega'), 'web sources missing from the prompt');
+    assert.ok(prompt.includes('BASE DE CONNAISSANCES'), 'knowledge missing from the research prompt');
+    assert.ok(prompt.includes('hub.challenge'), 'webhook fact missing');
+  });
+
+  // ---------- OMEGA AI cascade on 503 (Gemini overload) ----------
+  await test('omega: cascade on 503 — Flash 503 then Lite succeeds, model = Lite', async () => {
+    const { fetchMock, calls } = geminiMock({
+      'gemini-3.8-flash': [{ status: 503 }],
+      'gemini-3.5-flash-lite': ['Réponse Lite après surcharge.'],
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Réponse Lite après surcharge.');
+    assert.equal(r.json.model, 'gemini-3.5-flash-lite');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].model, 'gemini-3.8-flash');
+    assert.equal(calls[1].model, 'gemini-3.5-flash-lite');
+  });
+
+  await test('omega: both models 503 returns OVERLOADED (client level)', async () => {
+    const { fetchMock, calls } = geminiMock({
+      'gemini-3.8-flash': [{ status: 503 }],
+      'gemini-3.5-flash-lite': [{ status: 503 }],
+    });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: fetchMock });
+    await assert.rejects(
+      omega.ask({ app: 'relay', task: 'triage', input: 'Message test.' }),
+      (err) => err && err.code === 'OVERLOADED'
+    );
+    assert.equal(calls.length, 2);
+  });
+
+  await test('omega: mixed 429/503 — last retryable error wins', async () => {
+    const first = geminiMock({
+      'gemini-3.8-flash': [{ status: 429 }],
+      'gemini-3.5-flash-lite': [{ status: 503 }],
+    });
+    const omega1 = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: first.fetchMock });
+    await assert.rejects(
+      omega1.ask({ app: 'relay', task: 'triage', input: 'Message test.' }),
+      (err) => err && err.code === 'OVERLOADED'
+    );
+    const second = geminiMock({
+      'gemini-3.8-flash': [{ status: 503 }],
+      'gemini-3.5-flash-lite': [{ status: 429 }],
+    });
+    const omega2 = new OmegaClient({ apiKey: FAKE_KEY, fetchImpl: second.fetchMock });
+    await assert.rejects(
+      omega2.ask({ app: 'relay', task: 'triage', input: 'Message test.' }),
+      (err) => err && err.code === 'RATE_LIMITED'
+    );
+  });
+
+  await test('omega HTTP: both models 503 returns 502 omega_overloaded', async () => {
+    const { fetchMock, calls } = geminiMock({
+      'gemini-3.8-flash': [{ status: 503 }],
+      'gemini-3.5-flash-lite': [{ status: 503 }],
+    });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'omega_overloaded');
+    assert.equal(calls.length, 2);
+  });
+
+  // ---------- Deterministic first: no key needed for deterministic replies ----------
+  await test('omega deterministic without key: escalation works, no model call', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
+    const omega = new OmegaClient({ apiKey: '', fetchImpl: fetchMock });
+    const r = await omega.ask({ app: 'relay', task: 'customer_service', input: 'Je veux un remboursement.' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('transmise à notre équipe support'));
+  });
+
+  await test('omega deterministic without key: debug escalation works, no model call', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
+    const omega = new OmegaClient({ apiKey: '', fetchImpl: fetchMock });
+    const r = await omega.ask({ app: 'relay', task: 'debug', input: 'Mon mot de passe ne fonctionne plus.' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('équipe technique'));
+  });
+
+  await test('omega deterministic without key: updates no-info works, no model call', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
+    const omega = new OmegaClient({ apiKey: '', fetchImpl: fetchMock });
+    const r = await omega.ask({ app: 'relay', task: 'updates', input: 'Y a-t-il une mise à jour ?' });
+    assert.equal(calls.length, 0);
+    assert.equal(r.model, 'deterministic');
+    assert.ok(r.answer.includes('Aucune information de mise à jour'));
+  });
+
+  await test('omega without key: non-deterministic task still returns UNAVAILABLE', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
+    const omega = new OmegaClient({ apiKey: '', fetchImpl: fetchMock });
+    await assert.rejects(
+      omega.ask({ app: 'relay', task: 'triage', input: 'Message test.' }),
+      (err) => err && err.code === 'UNAVAILABLE'
+    );
+    assert.equal(calls.length, 0);
+  });
+
+  await test('omega HTTP deterministic without key: escalation returns 200, no model call', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
+    const h = createHandler({
+      config: baseConfig({ geminiApiKey: '' }),
+      fetchImpl: fetchMock,
+      errors: new ErrorBuffer(),
+    });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'customer_service', 'Je veux un remboursement.'),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(calls.length, 0);
+    assert.equal(r.json.model, 'deterministic');
+    assert.ok(r.json.answer.includes('transmise à notre équipe support'));
+  });
+
+  await test('omega HTTP without key: non-deterministic task still returns 503 omega_unavailable', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Ne doit pas être appelé.'] });
+    const h = createHandler({
+      config: baseConfig({ geminiApiKey: '' }),
+      fetchImpl: fetchMock,
+      errors: new ErrorBuffer(),
+    });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('relay', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 503);
+    assert.equal(r.json.error, 'omega_unavailable');
+    assert.equal(calls.length, 0);
+  });
+
+  await test('support buildReplyInput: Messenger question includes integration knowledge', async () => {
+    const responder = new SupportResponder({ gmail: createNullGmailClient(), omega: null });
+    const withKnowledge = responder.buildReplyInput({
+      from: 'client@example.com',
+      subject: 'Messenger',
+      body: 'Comment brancher Messenger sur Relay ?',
+    });
+    assert.ok(withKnowledge.includes('BASE DE CONNAISSANCES'), 'knowledge block missing');
+    assert.ok(withKnowledge.includes('hub.challenge'), 'webhook fact missing');
+    assert.ok(withKnowledge.includes('PayPal.me/thastevefame'), 'frozen facts still present');
+    const plain = responder.buildReplyInput({
+      from: 'client@example.com',
+      subject: 'Question sur Relay',
+      body: 'Bonjour, combien coûte Relay Pro par mois ?',
+    });
+    assert.ok(!plain.includes('BASE DE CONNAISSANCES'), 'knowledge must not leak into unrelated replies');
+    assert.ok(plain.includes('PayPal.me/thastevefame'), 'frozen facts still present');
   });
 
   // ---------- Investissement automatique OMEGA AI ----------
