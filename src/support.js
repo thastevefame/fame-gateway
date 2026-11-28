@@ -31,6 +31,7 @@
  */
 
 const { maskEmail } = require('./roles');
+const { knowledgeBlock } = require('./knowledge');
 
 const SUPPORT_APP = 'business_ultimum';
 const SUPPORT_TASK = 'support_reply';
@@ -154,18 +155,23 @@ class SupportResponder {
     const from = String(msg.from || '');
     const subject = String(msg.subject || '');
     const body = String(msg.body || '').slice(0, MAX_BODY_CHARS);
+    // Frozen integration knowledge (Grok / Gemini / Rio, 28 nov. 2026):
+    // appended when the message matches an integration topic, so the
+    // autoresponder can answer Messenger / X questions from tagged facts.
+    const kb = knowledgeBlock(subject + '\n' + body);
     return (
       'Tu es l\u2019assistant support de Fame Software. Réponds à ce message client ' +
       'en français, ou en anglais si le message est en anglais. Réponse courte et ' +
-      'professionnelle, signée « L\u2019équipe Fame Software ».\n\n' +
-      'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre) :\n' +
+      'professionnelle, signée « L\u2019équipe Fame Software ».' + '\n\n' +
+      'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre) :' + '\n' +
       SUPPORT_FACTS +
       '\n\nDe : ' +
       from +
       '\nSujet : ' +
       subject +
-      '\nMessage :\n' +
-      body
+      '\nMessage :' + '\n' +
+      body +
+      (kb ? '\n\n' + kb : '')
     );
   }
 
