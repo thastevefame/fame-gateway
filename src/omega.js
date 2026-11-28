@@ -5,7 +5,18 @@
  *
  * Performance design (spec: ~/workspace/relais/omega-ai-spec.md):
  *  - Model cascade: gemini-3.8-flash, then gemini-3.5-flash-lite on 429
- *    (one fallback attempt only). Models updated 28 nov. 2026: Google
+ *    AND on 503 (Gemini overload — the 28 nov. 2026 outage: 503
+ *    "high demand" + timeouts). One fallback attempt only.
+ *  - Frozen integration knowledge (src/knowledge.js, Grok + Gemini +
+ *    Rio, 28 nov. 2026): support tasks (customer_service, debug,
+ *    updates) and research calls get the facts relevant to the message
+ *    appended to the model prompt. Each fact is tagged with its source
+ *    and its verification status; unverified figures (e.g. Grok's X
+ *    prices) must be presented as indicative, never as established.
+ *  - Deterministic first: escalation replies and "no info" replies
+ *    never call the model AND never need the Gemini key — the key is
+ *    checked only after those branches, so they work even during a
+ *    Gemini outage or with no key configured.
  *    retired gemini-2.5-flash for new users ("no longer available to new
  *    users", 404) and recommends gemini-3.8-flash; gemini-3.5-flash-lite
  *    is Google's recommended lite model for new projects. Both names
@@ -51,6 +62,7 @@
 
 const crypto = require('node:crypto');
 const { searchWeb } = require('./websearch');
+const { knowledgeBlock } = require('./knowledge');
 const { SUPPORT_FACTS, BLOCK_PATTERNS, SUPPORT_ADDRESS } = require('./support');
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -185,15 +197,15 @@ function buildCustomerServiceInput(text, product) {
   return (
     'Tu es l\u2019assistant du service à la clientèle de Fame Software. Réponds à ce message client ' +
     'avec un ton serviable et professionnel, en français, ou en anglais si le message est en anglais. ' +
-    'Réponse courte et actionnable, signée « L\u2019équipe Fame Software ».\n\n' +
-    'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre, aucune date, aucun prix) :\n' +
+    'Réponse courte et actionnable, signée « L\u2019équipe Fame Software ».' + '\n\n' +
+    'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre, aucune date, aucun prix) :' + '\n' +
     customerServiceFacts(product) +
     '\n\nRÈGLES : ne promets jamais de profit ; ne donne jamais de conseil financier ; ' +
     'ne demande et ne fournis jamais d\u2019info bancaire ni de mot de passe ; ' +
     'si la demande concerne un remboursement, un mot de passe, un compte ou une carte bancaire, ' +
     'un virement ou un envoi d\u2019argent, ou si elle ressemble à du hameçonnage ou du spam, ' +
-    'réponds uniquement que la demande a été transmise à l\u2019équipe support, sans traiter le sujet.\n\n' +
-    'Message du client :\n' +
+    'réponds uniquement que la demande a été transmise à l\u2019équipe support, sans traiter le sujet.' + '\n\n' +
+    'Message du client :' + '\n' +
     text
   );
 }
@@ -201,22 +213,22 @@ function buildCustomerServiceInput(text, product) {
 function buildDebugInput(text, log) {
   const logPart =
     typeof log === 'string' && log.trim()
-      ? '\n\nJournal d\u2019erreur fourni :\n' + log.slice(0, 4000)
+      ? '\n\nJournal d\u2019erreur fourni :' + '\n' + log.slice(0, 4000)
       : '';
   return (
     'Tu es l\u2019assistant technique de Fame Software. Analyse ce bug ou ce problème et renvoie un diagnostic : ' +
     'cause probable, étapes de dépannage, correctif proposé. ' +
-    'Tu ne modifies jamais de code ni de données — diagnostic et proposition seulement.\n\n' +
+    'Tu ne modifies jamais de code ni de données — diagnostic et proposition seulement.' + '\n\n' +
     'RÈGLES : n\u2019invente aucun correctif ni aucune donnée ; si le problème touche à l\u2019argent, aux mots de passe ' +
     'ou aux comptes bancaires, ou si le diagnostic est incertain, réponds uniquement que le problème a été ' +
     'transmis à l\u2019équipe technique, sans proposer de correctif. ' +
-    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.\n\n' +
-    'FAITS CONNUS :\n' +
+    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.' + '\n\n' +
+    'FAITS CONNUS :' + '\n' +
     SUPPORT_FACTS +
     '\nContact support : ' +
     SUPPORT_ADDRESS +
     '.' +
-    '\n\nProblème signalé :\n' +
+    '\n\nProblème signalé :' + '\n' +
     text +
     logPart
   );
@@ -226,12 +238,12 @@ function buildUpdatesInput(text, versionText) {
   return (
     'Tu es l\u2019assistant de Fame Software. Résume clairement les nouveautés et la mise à jour à appliquer, ' +
     'à partir des données de version fournies ci-dessous. ' +
-    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.\n\n' +
+    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.' + '\n\n' +
     'RÈGLES : utilise uniquement les données de version fournies — n\u2019invente aucune version, aucune date, ' +
-    'aucune nouveauté ; si une information manque, dis-le au lieu de la deviner.\n\n' +
-    'Données de version :\n' +
+    'aucune nouveauté ; si une information manque, dis-le au lieu de la deviner.' + '\n\n' +
+    'Données de version :' + '\n' +
     versionText +
-    '\n\nMessage :\n' +
+    '\n\nMessage :' + '\n' +
     text
   );
 }
@@ -408,6 +420,11 @@ class OmegaClient {
     if (res.status === 429) {
       throw new OmegaError('RATE_LIMITED', 'gemini rate limited (429)');
     }
+    if (res.status === 503) {
+      // Gemini overload ("high demand") — retryable, like a 429: the
+      // caller tries the next model once. No body is read (same as 429).
+      throw new OmegaError('OVERLOADED', 'gemini overloaded (503)');
+    }
     if (!res.ok) {
       // Non-OK upstream: read the error body to learn WHY Google
       // refused — e.g. 404 NOT_FOUND when a model name or the API
@@ -456,8 +473,10 @@ class OmegaClient {
    * results (titles + URLs + snippets) to the model and returns the
    * sources as [{title, url}]. A failed or empty search never blocks the
    * answer — the model is called with the plain input instead.
-   * Throws OmegaError: UNAVAILABLE (no key), TIMEOUT, RATE_LIMITED
-   * (both models 429), NO_CONFIDENCE (MarketPulse without a score),
+   * Throws OmegaError: UNAVAILABLE (no key, non-deterministic tasks
+   * only — deterministic replies work without a key), TIMEOUT,
+   * RATE_LIMITED (both models 429), OVERLOADED (both models 503),
+   * NO_CONFIDENCE (MarketPulse without a score),
    * UPSTREAM (carries upstreamStatus + upstreamMessage from Google)
    * / EMPTY_RESPONSE.
    */
@@ -491,9 +510,6 @@ class OmegaClient {
     }
     if (product !== undefined && !APPS.includes(product)) {
       throw new OmegaError('INVALID_PRODUCT', 'unknown product');
-    }
-    if (!this.apiKey) {
-      throw new OmegaError('UNAVAILABLE', 'omega unavailable (no API key)');
     }
 
     // Research mode: explicit task name or explicit flag. The flag is part
@@ -557,6 +573,14 @@ class OmegaClient {
         return { answer: NO_UPDATE_INFO[lang], model: 'deterministic', cached: false };
       }
 
+      // The Gemini key is checked HERE — after the deterministic
+      // branches above — so escalation and "no info" replies work even
+      // with no key configured or during a Gemini outage. Any model
+      // call (including the research synthesis below) still needs it.
+      if (!this.apiKey) {
+        throw new OmegaError('UNAVAILABLE', 'omega unavailable (no API key)');
+      }
+
       // Web search first (research only). A failed or empty search is
       // not an error: the model answers from the plain input instead.
       let sources = [];
@@ -590,7 +614,16 @@ class OmegaClient {
         modelInput = buildUpdatesInput(modelInput, versionText);
       }
 
-      let lastRateLimit = null;
+      // Frozen integration knowledge (Grok / Gemini / Rio, 28 nov. 2026):
+      // appended when the message matches an integration topic
+      // (Messenger, X, webhook, …), '' otherwise — so OMEGA can answer
+      // integration questions from verified facts, and presents
+      // unverified figures as indicative. Selection uses the original
+      // user text, not the search results or the wrapped input.
+      const kb = knowledgeBlock(text);
+      if (kb) modelInput += '\n\n' + kb;
+
+      let lastRetryable = null;
       let modelText = null;
       let modelUsed = null;
       for (const model of MODELS) {
@@ -599,15 +632,15 @@ class OmegaClient {
           modelUsed = model;
           break;
         } catch (err) {
-          if (err && err.code === 'RATE_LIMITED') {
-            lastRateLimit = err;
+          if (err && (err.code === 'RATE_LIMITED' || err.code === 'OVERLOADED')) {
+            lastRetryable = err;
             continue; // try the next model once
           }
           throw err;
         }
       }
       if (modelText === null) {
-        throw lastRateLimit || new OmegaError('RATE_LIMITED', 'gemini rate limited (429)');
+        throw lastRetryable || new OmegaError('RATE_LIMITED', 'gemini rate limited (429)');
       }
 
       let answer = modelText;
