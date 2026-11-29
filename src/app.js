@@ -55,6 +55,22 @@ function setSecurityHeaders(res) {
   }
 }
 
+// --- CORS (every /api/* response) ---
+// The gateway uses no cookies and no auth headers, so `*` is acceptable
+// and the simplest. Applied to all /api/* responses (including errors and
+// proxied responses) so a browser client can always read the body.
+const CORS_HEADERS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-headers': 'Content-Type',
+};
+
+function setCorsHeaders(res) {
+    for (const [name, value] of Object.entries(CORS_HEADERS)) {
+          res.setHeader(name, value);
+    }
+}
+
 // --- Per-IP rate limit: 120 requests / 60 s (fixed window) ---
 const RATE_LIMIT_MAX = 120;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -522,6 +538,16 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
     }
     const path = url.pathname;
 
+    // CORS — les apps Figma (*.figma.site) et le portail GitHub Pages
+    // appellent /api/* depuis le navigateur. Le preflight OPTIONS est
+    // répondu 204 avant le rate limit (il ne consomme pas le budget).
+        if (path.startsWith('/api/')) {
+                setCorsHeaders(res);
+                if (req.method === 'OPTIONS') {
+                          res.statusCode = 204;
+                  return res.end();
+                }
+        }
     // Per-IP rate limit (120 req/min) — applies to every route.
     const limit = rateLimiter.check(clientIp(req));
     if (limit.limited) {
