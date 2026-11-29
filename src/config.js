@@ -41,6 +41,11 @@ function loadConfig(env = process.env) {
   // case 2 x 15 s = 30 s, inside Fly's 60 s proxy window.
   const omegaTimeoutRaw = Number.parseInt(env.OMEGA_TIMEOUT_MS || '15000', 10);
   const omegaTimeoutMs = Number.isFinite(omegaTimeoutRaw) && omegaTimeoutRaw > 0 ? omegaTimeoutRaw : 15000;
+    // OMEGA AI image generation (Pollinations, no key) — upstream timeout
+    // per call, 45 000 ms default (same positive-integer fallback rule;
+    // inside Fly's 60 s proxy window).
+    const imagegenTimeoutRaw = Number.parseInt(env.IMAGEGEN_TIMEOUT_MS || '45000', 10);
+    const imagegenTimeoutMs = Number.isFinite(imagegenTimeoutRaw) && imagegenTimeoutRaw > 0 ? imagegenTimeoutRaw : 45000;
   return {
     port: Number.isFinite(port) && port > 0 ? port : 3000,
     ownerEmails: parseOwnerEmails(env.OWNER_EMAILS),
@@ -51,6 +56,7 @@ function loadConfig(env = process.env) {
     ndaxTimeoutMs,
     geminiApiKey: env.GEMINI_API_KEY || '',
     omegaTimeoutMs,
+        imagegenTimeoutMs,
     metaVerifyToken: env.META_VERIFY_TOKEN || '',
     metaAppSecret: env.META_APP_SECRET || '',
   };
