@@ -66,7 +66,7 @@
  */
 
 const crypto = require('node:crypto');
-const { searchWeb } = require('./websearch');
+const { searchWeb } = require('./websearch'); const { getQuotes: fetchLiveQuotes, needsQuotes, formatQuotesBlock } = require('./quotes');
 const { knowledgeBlock } = require('./knowledge');
 const { SUPPORT_FACTS, BLOCK_PATTERNS, SUPPORT_ADDRESS } = require('./support');
 
@@ -374,7 +374,7 @@ class OmegaError extends Error {
 }
 
 class OmegaClient {
-  constructor({ apiKey = '', timeoutMs = 15000, fetchImpl, cacheTtls, now, searchFn } = {}) {
+  constructor({ apiKey = '', timeoutMs = 15000, fetchImpl, cacheTtls, now, searchFn, quotesFn } = {}) {
     this.apiKey = apiKey || '';
     this.timeoutMs =
       Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15000;
@@ -389,7 +389,7 @@ class OmegaClient {
     this.searchFn =
       typeof searchFn === 'function'
         ? searchFn
-        : (query) => searchWeb(query, { fetchFn: this.fetchFn, timeoutMs: SEARCH_TIMEOUT_MS });
+        : (query) => searchWeb(query, { fetchFn: this.fetchFn, timeoutMs: SEARCH_TIMEOUT_MS }); this.quotesFn = typeof quotesFn === 'function' ? quotesFn : (quotesFn === null ? null : () => fetchLiveQuotes({ fetchImpl: this.fetchFn }));
   }
 
   /** Single Gemini call for one model. Throws OmegaError on failure. */
@@ -485,7 +485,7 @@ class OmegaClient {
 
   /**
    * Ask OMEGA AI.
-   * Returns { answer, confidence?, model, cached, latencyMs, sources? }.
+   * Returns { answer, confidence?, model, cached, latencyMs, sources?, quotes? }.
    * Research: when task === 'research' or research === true, OMEGA AI
    * first searches the web with the input as the query, then sends the
    * results (titles + URLs + snippets) to the model and returns the
@@ -553,7 +553,7 @@ class OmegaClient {
     if (hit && this.now() <= hit.expiresAt) {
       const result = { answer: hit.answer, model: hit.model, cached: true };
       if (hit.confidence !== undefined) result.confidence = hit.confidence;
-      if (hit.sources !== undefined) result.sources = hit.sources;
+      if (hit.sources !== undefined) result.sources = hit.sources; if (hit.quotes !== undefined) result.quotes = hit.quotes;
       result.latencyMs = Math.max(0, this.now() - started);
       return result;
     }
@@ -601,7 +601,7 @@ class OmegaClient {
 
       // Web search first (research only). A failed or empty search is
       // not an error: the model answers from the plain input instead.
-      let sources = [];
+      let quotes = null; if (needsQuotes(text) && typeof this.quotesFn === 'function') { try { quotes = await Promise.race([this.quotesFn(), new Promise((resolve) => setTimeout(() => resolve(null), 5000))]); } catch { quotes = null; } } let sources = [];
       let modelInput = text;
       if (doResearch) {
         try {
@@ -639,7 +639,7 @@ class OmegaClient {
       // unverified figures as indicative. Selection uses the original
       // user text, not the search results or the wrapped input.
       const kb = knowledgeBlock(text);
-      if (kb) modelInput += '\n\n' + kb;
+      if (kb) modelInput += '\n\n' + kb; if (quotes) modelInput += String.fromCharCode(10, 10) + formatQuotesBlock(quotes);
 
       let lastRetryable = null;
       let modelText = null;
@@ -688,7 +688,7 @@ class OmegaClient {
 
       const result = { answer, model: modelUsed, cached: false };
       if (confidence !== undefined) result.confidence = confidence;
-      if (doResearch) result.sources = sources;
+      if (doResearch) result.sources = sources; if (quotes) result.quotes = quotes;
 
       // Store in cache (success only — errors are never cached).
       if (this.cache.size >= MAX_CACHE_ENTRIES) {
@@ -700,7 +700,7 @@ class OmegaClient {
         answer,
         confidence,
         model: modelUsed,
-        sources: doResearch ? sources : undefined,
+        sources: doResearch ? sources : undefined, quotes: quotes || undefined,
       });
       return result;
     })();
