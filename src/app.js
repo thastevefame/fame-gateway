@@ -13,6 +13,8 @@
  *  POST /api/webhooks/meta     — Meta signed webhook (X-Hub-Signature-256, HMAC SHA-256)
  *  POST /api/omega/ask        — OMEGA AI (Gemini cascade + cache + coalescing,
  *                               task 'research' or research:true = web search first)
+  *  POST /api/omega/image/generate — OMEGA AI image generation (Pollinations
+   *                               free tier, no key; returns a JPEG, honest errors)
  *  GET  /api/support/status   — support autoresponder: mailbox connected?,
  *                               kill switch, counters, recent journal
  *  POST /api/support/check    — run one inbox check (OMEGA AI auto-replies)
@@ -37,7 +39,9 @@ const { ErrorBuffer } = require('./errors');
 const { resolveRole, maskEmail } = require('./roles');
 const { OmegaClient, OmegaError, APPS: OMEGA_APPS } = require('./omega');
 const { SupportResponder, createNullGmailClient } = require('./support');
-const { InvestAuto, InvestError } = require('./invest'); const { createQuotesClient } = require('./quotes');
+const { InvestAuto, InvestError } = require('./invest'); 
+const { ImageGenerator, ImageGenError } = require('./imagegen');
+const { createQuotesClient } = require('./quotes');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
@@ -171,7 +175,7 @@ function signaturesMatch(expected, actual) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createHandler({ config, fetchImpl, errors, omega, support, invest } = {}) {
+function createHandler({ config, fetchImpl, errors, omega, support, invest, imagegen } = {}) {
   const fetchFn = fetchImpl || globalThis.fetch; const quotesClient = createQuotesClient({ fetchImpl: fetchFn });
   const errorBuffer = errors || new ErrorBuffer();
   const rateLimiter = createRateLimiter();
@@ -203,7 +207,15 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
       ndaxBaseUrl: config.ndaxBaseUrl || config.ndaxLocalUrl,
       fetchImpl: fetchFn,
     });
-
+  // OMEGA AI image generation (Pollinations free tier, no key) — the
+    // generator is built from config unless a pre-built one is injected
+    // (tests). No API key exists for this provider.
+    const imageGen =
+          imagegen ||
+          new ImageGenerator({
+                  fetchImpl: fetchFn,
+                  timeoutMs: config.imagegenTimeoutMs || 45000,
+          });
   function fail(res, req, status, message, extraHeaders = {}, extraFields = {}) {
     errorBuffer.push({ method: req.method, path: req.url, status, message });
     sendJson(res, status, { error: message, ...extraFields }, extraHeaders);
@@ -438,7 +450,55 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
     }
   }
 
-  async function handleSupportCheck(req, res) {
+  async function handleImageGenerate(req, res) {
+        const started = Date.now();
+        const raw = await readRawBody(req);
+        const body = safeJsonParse(raw);
+        if (!body || typeof body !== 'object') {
+                return fail(res, req, 400, 'invalid_json');
+        }
+        const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+        try {
+                const result = await imageGen.generate({ prompt, width: body.width, height: body.height });
+                // Log metadata only — never the prompt.
+                console.log(
+                          JSON.stringify({
+                                      level: 'info',
+                                      event: 'image_generate',
+                                      model: result.model,
+                                      width: result.width,
+                                      height: result.height,
+                                      cached: result.cached,
+                                      latencyMs: Date.now() - started,
+                          })
+                        );
+                res.statusCode = 200;
+                res.setHeader('content-type', result.contentType);
+         
+                res.setHeader('x-content-type-options', 'nosniff');
+                res.setHeader('x-image-model', result.model);
+                res.setHeader('x-image-cached', result.cached ? 'true' : 'false');
+                res.setHeader('cache-control', 'no-store');
+                return res.end(result.buffer);
+        } catch (err) {
+                if (err && err instanceof ImageGenError) {
+                          switch (err.code) {
+                            case 'INVALID_PROMPT':
+                                          return fail(res, req, 400, 'invalid_image_request');
+                            case 'RATE_LIMITED':
+                                          return fail(res, req, 429, 'image_rate_limited', {
+                                                          'retry-after': String(typeof err.retryAfter === 'number' ? err.retryAfter : 45),
+                                          });
+                            case 'TIMEOUT':
+                                          return fail(res, req, 504, 'image_timeout');
+                            default:
+                                          return fail(res, req, 502, 'image_upstream_error');
+                          }
+                }
+                throw err;
+        }
+  }
+                              async function handleSupportCheck(req, res) {
     try {
       const result = await supportResponder.checkInbox();
       // Log metadata only — never message content, never a full address.
@@ -608,6 +668,9 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
       if (req.method === 'POST' && path === '/api/omega/ask') {
         return await handleOmega(req, res);
       }
+            if (req.method === 'POST' && path === '/api/omega/image/generate') {
+                      return await handleImageGenerate(req, res);
+            }
       if (req.method === 'GET' && path === '/api/support/status') {
         return sendJson(res, 200, supportResponder.status());
       }

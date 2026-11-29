@@ -3124,7 +3124,183 @@ await test('invest: connector-refused order is recorded with its reason', async 
     assert.equal(r.json.results[0].reason, 'confidence_below_minimum');
   });
 
-  console.log(`\n${passed} passed, ${failed} failed`);
+  // ---------- OMEGA AI image generation (Pollinations free tier) ----------
+    const FAKE_JPEG = Buffer.from([
+          0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+        ]);
+    function imageFetchMock({ status = 200, contentType = 'image/jpeg', body = FAKE_JPEG } = {} {
+          const calls = [];
+          const fn = async (url, opts) => {
+                  calls.push({ url, opts });
+                  return {
+                            status,
+                            ok: status >= 200 && status < 300,
+                            headers: {
+                                        get: (name) =>
+                                                      String(name).toLowerCase() === 'content-type' ? contentType : null,
+                            },
+                            arrayBuffer: async () =>
+                                        body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+                  };
+          }
+                fn.calls = calls;
+          return fn;
+    }
+    function makeBinaryRes() {
+          const res = {
+                  statusCode: 200,
+                  headers: {},
+                  chunks: [],
+                  setHeader(k, v) {
+                            this.headers[k.toLowerCase()] = v;
+                  },
+                  end(chunk) {
+                            if (chunk !== undefined) {
+                                        this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+                            }
+                  },
+          };
+          return res;
+    }
+    async function callBinary(handler, opts) {
+          const req = makeReq(opts);
+          const res = makeBinaryRes();
+          await handler(req, res);
+          return { status: res.statusCode, headers: res.headers, body: Buffer.concat(res.chunks) };
+    }
+    function imageHandler(fetchMock) {
+          return createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    }
+  
+  await test('imagegen: empty and over-long prompts are rejected', async () => {
+        const { ImageGenerator } = require('../src/imagegen');
+        const gen = new ImageGenerator({ fetchImpl: imageFetchMock() });
+        await assert.rejects(gen.generate({ prompt: '   ' }), (e) => e.code === 'INVALID_PROMPT');
+        await assert.rejects(gen.generate({ prompt: 'x'.repeat(1001) }), (e) => e.code === 'INVALID_PROMPT');
+        await assert.rejects(gen.generate({}), (e) => e.code === 'INVALID_PROMPT');
+  });
+  
+  await test('imagegen: sizes clamp to the free-tier range and the URL is deterministic', async () => {
+        const { ImageGenerator } = require('../src/imagegen');
+        const fetchMock = imageFetchMock();
+        const gen = new ImageGenerator({ fetchImpl: fetchMock });
+        const r = await gen.generate({ prompt: 'red clock', width: 100, height: 5000 });
+        assert.equal(r.width, 256);
+        assert.equal(r.height, 768);
+        assert.equal(r.model, 'flux');
+        assert.equal(r.cached, false);
+        assert.ok(Buffer.isBuffer(r.buffer));
+        const url = fetchMock.calls[0].url;
+        assert.ok(url.startsWith('https://image.pollinations.ai/prompt/red%20clock?'));
+        assert.ok(url.includes('width=256'));
+        assert.ok(url.includes('height=768'));
+        assert.ok(url.includes('model=flux'));
+        assert.ok(url.includes('nologo=true'));
+        const gen2 = new ImageGenerator({ fetchImpl: imageFetchMock() });
+        const url2 = gen2.buildUrl('red clock', 256, 768);
+        assert.equal(url, url2);
+  });
+  
+  await test('imagegen: second identical prompt is served from cache without a second fetch', async () => {
+        const { ImageGenerator } = require('../src/imagegen');
+        const fetchMock = imageFetchMock();
+        const gen = new ImageGenerator({ fetchImpl: fetchMock });
+        const first = await gen.generate({ prompt: 'blue ocean' });
+        const second = await gen.generate({ prompt: 'blue ocean' });
+        assert.equal(fetchMock.calls.length, 1);
+        assert.equal(first.cached, false);
+        assert.equal(second.cached, true);
+        assert.ok(second.buffer.equals(first.buffer));
+  });
+  
+  await test('imagegen: 429, 402 (free limit) , 500 and non-image responses become honest errors', async () => {
+        const { ImageGenerator } = require('../src/imagegen');
+        const limited = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 429 }) });
+        await assert.rejects(limited.generate({ prompt: 'x' }), (e) => e.code === 'RATE_LIMITED');
+        const freeLimit = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 402 }) });
+        await assert.rejects(
+                freeLimit.generate({ prompt: 'x' }),
+                (e) => e.code === 'RATE_LIMITED' && e.retryAfter === 45
+                      );
+        const broken = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 500 }) });
+        await assert.rejects(broken.generate({ prompt: 'x' }), (e) => e.code === 'UPSTREAM');
+        const html = new ImageGenerator({
+                fetchImpl: imageFetchMock({ status: 200, contentType: 'text/html', body: Buffer.from('<html>') }),
+        });
+        await assert.rejects(html.generate({ prompt: 'x' }), (e) => e.code === 'UPSTREAM');
+  });
+  
+  await test('image route: valid prompt returns the JPEG bytes with image headers', async () => {
+        const fetchMock = imageFetchMock();
+        const h = imageHandler(fetchMock);
+        const r = await callBinary(h, {
+                method: 'POST',
+                url: '/api/omega/image/generate',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ prompt: 'red clock', width: 512, height: 512 }),
+        });
+        assert.equal(r.status, 200);
+        assert.equal(r.headers['content-type'], 'image/jpeg');
+        assert.equal(r.headers['x-image-model'], 'flux');
+        assert.equal(r.headers['x-image-cached'], 'false');
+        assert.ok(r.body.equals(FAKE_JPEG));
+        assert.equal(fetchMock.calls.length, 1);
+  });
+  
+  await test('image route: missing, empty and over-long prompts return 400 invalid_image_request', async () => {
+        const h = imageHandler(imageFetchMock());
+        for (const body of [{}, { prompt: '' }, { prompt: '   ' }, { prompt: 'x'.repeat(1001) }]) {
+                const r = await call(h, {
+                          method: 'POST',
+                          url: '/api/omega/image/generate',
+                          headers: { 'content-type': 'application/json' },
+                          body: JSON.stringify(body),
+                });
+                assert.equal(r.status, 400);
+                assert.equal(r.json.error, 'invalid_image_request');
+        }
+  });
+  
+  await test('image route: upstream 429 becomes 429 image_rate_limited with retry-after', async () => {
+        const h = imageHandler(imageFetchMock({ status: 429 }));
+        const r = await call(h, {
+                method: 'POST',
+                url: '/api/omega/image/generate',
+              headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ prompt: 'red clock' }),
+        });
+        assert.equal(r.status, 429);
+        assert.equal(r.json.error, 'image_rate_limited');
+        assert.equal(r.headers['retry-after'], '45');
+  });
+  
+  await test('image route: upstream 500 becomes 502 image_upstream_error; bad JSON is 400', async () => {
+        const h = imageHandler(imageFetchMock({ status: 500 }));
+        const r = await call(h, {
+                method: 'POST',
+                url: '/api/omega/image/generate',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ prompt: 'red clock' }),
+        });
+      assert.equal(r.status, 502);
+        assert.equal(r.json.error, 'image_upstream_error');
+        const h2 = imageHandler(imageFetchMock());
+        const bad = await call(h2, {
+                method: 'POST',
+                url: '/api/omega/image/generate',
+                headers: { 'content-type': 'application/json' },
+                body: '{not json',
+        });
+        assert.equal(bad.status, 400);
+        assert.equal(bad.json.error, 'invalid_json');
+  });
+  
+  await test('imagegen config: IMAGEGEN_TIMEOUT_MS defaults to 45000 and honours env', async () => {
+        assert.equal(loadConfig({}).imagegenTimeoutMs, 45000);
+        assert.equal(loadConfig({ IMAGEGEN_TIMEOUT_MS: '5000' }).imagegenTimeoutMs, 5000);
+        assert.equal(loadConfig({ IMAGEGEN_TIMEOUT_MS: 'nope' }).imagegenTimeoutMs, 45000);
+  });
+    console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) {
     console.log('Failures:\n' + failures.map((f) => ' - ' + f).join('\n'));
     process.exitCode = 1;
