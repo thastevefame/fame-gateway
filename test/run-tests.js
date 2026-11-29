@@ -630,6 +630,63 @@ async function main() {
     assert.equal(r.headers['cache-control'], 'no-store');
   });
 
+    // ---------- CORS (browser calls from *.figma.site + GitHub Pages) ----------
+    await test('cors: OPTIONS preflight returns 204 with CORS headers', async () => {
+          const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+          const r = await call(h, {
+                  method: 'OPTIONS',
+                  url: '/api/omega/ask',
+                  headers: {
+                            origin: 'https://cot-tacky-45821241.figma.site',
+                            'access-control-request-method': 'POST',
+                  },
+          });
+          assert.equal(r.status, 204);
+          assert.equal(r.body, '');
+          assert.equal(r.headers['access-control-allow-origin'], '*');
+          assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+          assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    });
+
+  await test('cors: POST /api/omega/ask response carries Access-Control-Allow-Origin', async () => {
+          const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Réponse OMEGA de test.'] });
+          const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+          const r = await call(h, {
+                  method: 'POST',
+                  url: '/api/omega/ask',
+                  headers: {
+                            origin: 'https://cot-tacky-45821241.figma.site',
+                            'content-type': 'application/json',
+                  },
+                  body: omegaBody('relay', 'triage', 'Bonjour, je veux un devis.'),
+          });
+          assert.equal(r.status, 200);
+          assert.equal(r.json.answer, 'Réponse OMEGA de test.');
+          assert.equal(r.headers['access-control-allow-origin'], '*');
+          assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+          assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    });
+
+  await test('cors: GET /api/health response carries the CORS headers', async () => {
+          const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+          const r = await call(h, {
+                  method: 'GET',
+                  url: '/api/health',
+                  headers: { origin: 'https://thastevefame.github.io' },
+          });
+          assert.equal(r.status, 200);
+          assert.equal(r.headers['access-control-allow-origin'], '*');
+          assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+          assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    });
+
+  await test('cors: OPTIONS outside /api/* is not a preflight (404, no CORS)', async () => {
+          const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+          const r = await call(h, { method: 'OPTIONS', url: '/other' });
+          assert.equal(r.status, 404);
+          assert.equal(r.headers['access-control-allow-origin'], undefined);
+    });
+  
   // ---------- health uptime ----------
   await test('health: GET /api/health includes uptimeSeconds (number >= 0)', async () => {
     const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
