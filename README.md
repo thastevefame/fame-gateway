@@ -68,6 +68,17 @@ curl http://localhost:3000/api/health
 
 **Durcissement (27 nov. 2026) :** toutes les réponses JSON portent `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` ; chaque IP est limitée à 120 requêtes/min (`429 rate_limited` + `Retry-After`) ; les proxys Alpaca et NDAX mettent en cache les GET 2xx pendant 5 s (clé méthode + chemin + requête, jamais les erreurs ni POST/DELETE).
 
+### `GET /api/quotes`
+
+Cotations en direct des 15 indices macro de Business Ultimum (S&P 500, NASDAQ Composite, Dow Jones, Euro Stoxx 50, CAC 40, DAX, FTSE 100, Nikkei 225, Shanghai Composite, EUR/USD, USD/JPY, GBP/USD, or, Brent, WTI). Chaque indice renvoie sa valeur, sa source et son horodatage ; sans cotation vérifiable, la valeur reste `null` avec sa raison — jamais un cours inventé.
+
+Sources gratuites, sans clé : Stooq (CSV quotidien) d'abord, puis Yahoo Finance (chart v8). OMEGA injecte ces cotations vérifiées dans ses réponses aux demandes macro (`POST /api/omega/ask`).
+
+```bash
+curl http://localhost:3000/api/quotes
+# {"fetchedAt": "...", "quotes": [{"id": "sp500", "label": "S&P 500", "value": 7295.67, "source": "Stooq", "symbol": "^USLC", "timestamp": "2026-11-27T00:00:00.000Z", "reason": null}]}
+```
+
 ### `POST /api/session/role` — résolution du rôle
 
 Owner si `assignedRole` vaut `Owner` **OU** si l'email figure dans `OWNER_EMAILS`.
