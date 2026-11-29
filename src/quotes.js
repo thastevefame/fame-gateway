@@ -219,7 +219,7 @@ function formatQuotesBlock(result) {
     const date = quote.timestamp ? String(quote.timestamp).slice(0, 10) : 'date inconnue';
     return `- ${quote.label} : ${quote.value} ${quote.currency || ''}${change} (source : ${quote.source}, symbole ${quote.symbol}, cotation du ${date}, récupéré le ${result.fetchedAt})`;
   });
-  return lines.join('\n');
+  lines.unshift('[Cotations vérifiées en direct — reporte chaque valeur exactement, avec sa source et sa date. Valeur null = aucune cotation vérifiable, ne jamais inventer un cours :]'); return lines.join('\n');
 }
 
 module.exports = {
