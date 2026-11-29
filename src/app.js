@@ -4,7 +4,7 @@
  * fame-gateway HTTP handler (plain node:http, zero dependencies).
  *
  * Routes:
- *  GET  /api/health            — service health (paperOnly: true)
+ *  GET  /api/health            — service health (paperOnly: true)  *  GET  /api/quotes            — live quotes, 15 indices (Stooq/Yahoo, no key)
  *  POST /api/session/role      — {email, assignedRole} -> {role, lifetimeFree, paywall}
  *  /api/alpaca/*               — proxy to the local Alpaca PAPER connector (paper only)
  *  /api/ndax/*                 — proxy to the NDAX connector (paper only;
@@ -37,7 +37,7 @@ const { ErrorBuffer } = require('./errors');
 const { resolveRole, maskEmail } = require('./roles');
 const { OmegaClient, OmegaError, APPS: OMEGA_APPS } = require('./omega');
 const { SupportResponder, createNullGmailClient } = require('./support');
-const { InvestAuto, InvestError } = require('./invest');
+const { InvestAuto, InvestError } = require('./invest'); const { createQuotesClient } = require('./quotes');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
@@ -172,7 +172,7 @@ function signaturesMatch(expected, actual) {
 }
 
 function createHandler({ config, fetchImpl, errors, omega, support, invest } = {}) {
-  const fetchFn = fetchImpl || globalThis.fetch;
+  const fetchFn = fetchImpl || globalThis.fetch; const quotesClient = createQuotesClient({ fetchImpl: fetchFn });
   const errorBuffer = errors || new ErrorBuffer();
   const rateLimiter = createRateLimiter();
   const proxyCache = createProxyCache();
@@ -181,7 +181,7 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
   // sent only in the x-goog-api-key header, never in a URL or a log.
   const omegaClient =
     omega ||
-    new OmegaClient({
+    new OmegaClient({ quotesFn: () => quotesClient.getQuotes(),
       apiKey: config.geminiApiKey || '',
       timeoutMs: config.omegaTimeoutMs || 15000,
       fetchImpl: fetchFn,
@@ -555,7 +555,7 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest } = {
     }
 
     try {
-      if (req.method === 'GET' && path === '/api/health') {
+      if (req.method === 'GET' && path === '/api/quotes') { return sendJson(res, 200, await quotesClient.getQuotes()); } if (req.method === 'GET' && path === '/api/health') {
         return sendJson(res, 200, {
           status: 'ok',
           service: 'fame-gateway',
