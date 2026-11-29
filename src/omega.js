@@ -47,7 +47,7 @@
  * if the model forgot it, so the contract always holds.
  *
  * Customer service (tasks 'customer_service', 'debug', 'updates'):
- * OMEGA AI also acts as customer service for the 3 apps (Steve, 28 nov
+ * OMEGA AI also acts as customer service for the 4 apps (Steve, 28 nov
  * 2026) — in the in-app chat AND by email, channel-independent (the
  * autoresponder in src/support.js calls ask() with task 'support_reply';
  * 'customer_service' is the same capability exposed directly). Frozen
@@ -72,12 +72,13 @@ const { SUPPORT_FACTS, BLOCK_PATTERNS, SUPPORT_ADDRESS } = require('./support');
 
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-const APPS = ['relay', 'marketpulse', 'business_ultimum'];
+const APPS = ['relay', 'marketpulse', 'business_ultimum', 'omega_ai'];
 
 const DEFAULT_CACHE_TTLS_MS = {
   marketpulse: 60 * 1000, // predictions go stale fast
   relay: 300 * 1000,
   business_ultimum: 300 * 1000,
+  omega_ai: 300 * 1000,
 };
 
 const DISCLAIMER = 'Pas un conseil financier';
@@ -103,9 +104,17 @@ const SYSTEM_PROMPTS = {
     'pour un président — contexte, options A, B et C avec avantages et risques de chacune, ' +
     'recommandation argumentée, prochaines étapes. Sois direct, structuré, sans jargon inutile. ' +
     'Réponds en français sauf demande contraire.',
+  omega_ai:
+    'Tu es OMEGA AI, l\'assistant général de Fame Software, au niveau doctoral dans tous les domaines ' +
+    'universitaires mondiaux. Ta mission : répondre aux questions de tous (professionnels, étudiants, ' +
+    'professeurs, citoyens), aider chacun selon son métier, et créer sur demande des chansons (MP3), ' +
+    'des vidéos (MP4) et des images (JPG). ' +
+    'RÈGLES STRICTES : 1) N\'invente jamais un chiffre, une date, un prix ou un fait — si tu ne sais pas, ' +
+    'dis-le. 2) Ne promets jamais de profit. 3) Ne donne jamais de conseil financier. ' +
+    'Réponds en français sauf demande contraire, de façon claire, structurée et actionnable.',
 };
 
-const TEMPERATURES = { relay: 0.7, marketpulse: 0.3, business_ultimum: 0.5 };
+const TEMPERATURES = { relay: 0.7, marketpulse: 0.3, business_ultimum: 0.5, omega_ai: 0.7 };
 
 // ---- Customer service tasks: 'customer_service', 'debug', 'updates' ----
 // Frozen facts come from src/support.js (single source of truth). The
@@ -118,6 +127,10 @@ const PRODUCT_FACT_LINES = {
   relay: SUPPORT_FACT_LINES[0],
   marketpulse: SUPPORT_FACT_LINES[1],
   business_ultimum: SUPPORT_FACT_LINES[2],
+  omega_ai:
+    'OMEGA AI® : assistance pro 1,99 $/mois, chansons MP3 0,09 $/min, vidéos MP4 0,99 $/min, ' +
+    'images JPG gratuites, paliers gratuits chaque mois (30 s illimité, 1 min ×50, 2 min ×20, 3 min ×10) — ' +
+    'https://cot-tacky-45821241.figma.site',
 };
 const COMMON_FACT_LINES = SUPPORT_FACT_LINES.slice(3);
 
@@ -169,7 +182,7 @@ const NO_UPDATE_INFO = {
 function customerServiceFacts(product) {
   const lines = product
     ? [PRODUCT_FACT_LINES[product]]
-    : [PRODUCT_FACT_LINES.relay, PRODUCT_FACT_LINES.marketpulse, PRODUCT_FACT_LINES.business_ultimum];
+    : [PRODUCT_FACT_LINES.relay, PRODUCT_FACT_LINES.marketpulse, PRODUCT_FACT_LINES.business_ultimum, PRODUCT_FACT_LINES.omega_ai];
   return [...lines, ...COMMON_FACT_LINES, 'Contact support : ' + SUPPORT_ADDRESS + '.'].join('\n');
 }
 
