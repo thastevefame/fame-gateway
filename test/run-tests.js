@@ -1194,7 +1194,56 @@ async function main() {
     assert.equal(r.json.error, 'invalid_omega_request');
   });
 
-  await test('omega: empty task or empty input returns 400', async () => {
+    await test('omega: omega_ai ask passes validation (deterministic escalation, no model call)', async () => {
+    // Escalation replies are deterministic: they prove the request passes
+    // validation (200, not 400 invalid_omega_request) without needing a
+    // Gemini key or a network call.
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('omega_ai', 'customer_service', 'Je veux un remboursement.'),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.model, 'deterministic');
+    assert.ok(r.json.answer.includes('transmise'));
+  });
+
+  await test('omega: omega_ai ask calls Gemini with the OMEGA AI system prompt, temperature 0.7', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Réponse OMEGA.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('omega_ai', 'customer_service', 'Quels sont vos tarifs ?'),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Réponse OMEGA.');
+    assert.equal(r.json.model, 'gemini-3.8-flash');
+    assert.equal(calls.length, 1);
+    const sent = JSON.parse(calls[0].body);
+    const systemPrompt = sent.system_instruction.parts[0].text;
+    assert.ok(systemPrompt.includes('OMEGA AI'), 'system prompt must name OMEGA AI');
+    assert.ok(systemPrompt.includes('doctoral'), 'system prompt must state the doctoral level');
+    assert.equal(sent.generationConfig.temperature, 0.7);
+    // Frozen facts for the OMEGA AI product travel with the request.
+    const modelInput = sent.contents[0].parts[0].text;
+    assert.ok(modelInput.includes('cot-tacky-45821241.figma.site'));
+    assert.ok(modelInput.includes('1,99 $/mois'));
+  });
+
+  await test('omega: near-miss app "omega" (sans _ai) still returns 400', async () => {
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST', url: '/api/omega/ask',
+      headers: { 'content-type': 'application/json' },
+      body: omegaBody('omega', 'triage', 'Message test.'),
+    });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error, 'invalid_omega_request');
+  });
+
+await test('omega: empty task or empty input returns 400', async () => {
     const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
     const noTask = await call(h, {
       method: 'POST', url: '/api/omega/ask',
