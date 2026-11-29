@@ -4,7 +4,8 @@
  * fame-gateway HTTP handler (plain node:http, zero dependencies).
  *
  * Routes:
- *  GET  /api/health            — service health (paperOnly: true)  *  GET  /api/quotes            — live quotes, 15 indices (Stooq/Yahoo, no key)
+ *  GET  /api/health            — service health (paperOnly: true)
+ *  GET  /api/quotes            — live quotes, 15 indices (Stooq/Yahoo, no key)
  *  POST /api/session/role      — {email, assignedRole} -> {role, lifetimeFree, paywall}
  *  /api/alpaca/*               — proxy to the local Alpaca PAPER connector (paper only)
  *  /api/ndax/*                 — proxy to the NDAX connector (paper only;
@@ -13,8 +14,17 @@
  *  POST /api/webhooks/meta     — Meta signed webhook (X-Hub-Signature-256, HMAC SHA-256)
  *  POST /api/omega/ask        — OMEGA AI (Gemini cascade + cache + coalescing,
  *                               task 'research' or research:true = web search first)
-  *  POST /api/omega/image/generate — OMEGA AI image generation (Pollinations
-   *                               free tier, no key; returns a JPEG, honest errors)
+ *  POST /api/omega/image/generate — OMEGA AI image generation (Pollinations
+ *                               free tier, no key; returns a JPEG, honest errors)
+ *  POST /api/omega/voice/synthesize — OMEGA AI voice (Google Translate
+ *                               TTS, free, no key; returns an MP3)
+ *  POST /api/omega/song/compose   — OMEGA AI instrumental demo (WAV,
+ *                               deterministic, no vocals, no network)
+ *  POST /api/omega/evaluate      — OMEGA AI product evaluation (Gemini
+ *                               estimate, strict JSON, 8 products)
+ *  POST /api/omega/credits/quote — price one creation (free tiers first)
+ *  GET  /api/omega/credits/tiers — free tiers + frozen prices
+ *  GET  /api/omega/capabilities  — honest status of every OMEGA AI feature
  *  GET  /api/support/status   — support autoresponder: mailbox connected?,
  *                               kill switch, counters, recent journal
  *  POST /api/support/check    — run one inbox check (OMEGA AI auto-replies)
@@ -29,6 +39,11 @@
  *                               every order, manual included, via the proxy)
  *  GET  /api/debug/errors      — last 50 errors (in-memory ring buffer, no secrets)
  *
+ * CORS: toutes les routes /api/* renvoient Access-Control-Allow-Origin: *
+ * (le gateway n'utilise ni cookies ni en-têtes d'authentification) et le
+ * preflight OPTIONS est répondu 204 — les apps Figma (*.figma.site) et le
+ * portail GitHub Pages appellent /api/omega/ask depuis le navigateur.
+ *
  * Security: secrets only from env; nothing secret is logged (emails are masked,
  * tokens/signatures are never logged). Every failed request is recorded in the
  * error buffer with method/path/status/message only.
@@ -39,8 +54,14 @@ const { ErrorBuffer } = require('./errors');
 const { resolveRole, maskEmail } = require('./roles');
 const { OmegaClient, OmegaError, APPS: OMEGA_APPS } = require('./omega');
 const { SupportResponder, createNullGmailClient } = require('./support');
-const { InvestAuto, InvestError } = require('./invest'); 
+const { InvestAuto, InvestError } = require('./invest');
 const { ImageGenerator, ImageGenError } = require('./imagegen');
+const { VoiceSynthesizer, VoiceError } = require('./voice');
+const { SongSynthesizer, SongError } = require('./songs');
+const { ProductEvaluator, EvaluateError } = require('./evaluate');
+const { quote: quoteCredits, tiers: creditTiers, PRICES: CREDIT_PRICES, CreditsError } = require('./credits');
+const { getCapabilities } = require('./capabilities');
+const { RelayRouter } = require('./relay');
 const { createQuotesClient } = require('./quotes');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
@@ -70,9 +91,9 @@ const CORS_HEADERS = {
 };
 
 function setCorsHeaders(res) {
-    for (const [name, value] of Object.entries(CORS_HEADERS)) {
-          res.setHeader(name, value);
-    }
+  for (const [name, value] of Object.entries(CORS_HEADERS)) {
+    res.setHeader(name, value);
+  }
 }
 
 // --- Per-IP rate limit: 120 requests / 60 s (fixed window) ---
@@ -175,8 +196,9 @@ function signaturesMatch(expected, actual) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createHandler({ config, fetchImpl, errors, omega, support, invest, imagegen } = {}) {
-  const fetchFn = fetchImpl || globalThis.fetch; const quotesClient = createQuotesClient({ fetchImpl: fetchFn });
+function createHandler({ config, fetchImpl, errors, omega, support, invest, imagegen, voice, songs, evaluator, relay } = {}) {
+  const fetchFn = fetchImpl || globalThis.fetch;
+  const quotesClient = createQuotesClient({ fetchImpl: fetchFn });
   const errorBuffer = errors || new ErrorBuffer();
   const rateLimiter = createRateLimiter();
   const proxyCache = createProxyCache();
@@ -185,7 +207,8 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
   // sent only in the x-goog-api-key header, never in a URL or a log.
   const omegaClient =
     omega ||
-    new OmegaClient({ quotesFn: () => quotesClient.getQuotes(),
+    new OmegaClient({
+      quotesFn: () => quotesClient.getQuotes(),
       apiKey: config.geminiApiKey || '',
       timeoutMs: config.omegaTimeoutMs || 15000,
       fetchImpl: fetchFn,
@@ -208,14 +231,41 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
       fetchImpl: fetchFn,
     });
   // OMEGA AI image generation (Pollinations free tier, no key) — the
-    // generator is built from config unless a pre-built one is injected
-    // (tests). No API key exists for this provider.
-    const imageGen =
-          imagegen ||
-          new ImageGenerator({
-                  fetchImpl: fetchFn,
-                  timeoutMs: config.imagegenTimeoutMs || 45000,
-          });
+  // generator is built from config unless a pre-built one is injected
+  // (tests). No API key exists for this provider.
+  const imageGen =
+    imagegen ||
+    new ImageGenerator({
+      fetchImpl: fetchFn,
+      timeoutMs: config.imagegenTimeoutMs || 45000,
+    });
+  // OMEGA AI voice synthesis (Google Translate TTS, free, no key) —
+  // built from config unless a pre-built one is injected (tests).
+  const voiceSynth =
+    voice ||
+    new VoiceSynthesizer({
+      fetchImpl: fetchFn,
+      timeoutMs: config.voiceTimeoutMs || 15000,
+    });
+  // OMEGA AI songs — deterministic instrumental demo (WAV, no vocals),
+  // pure computation, no network, no key.
+  const songSynth = songs || new SongSynthesizer();
+  // OMEGA AI product evaluations — Gemini estimates via the working
+  // ask path (fixed prompt, strict JSON, 10-minute cache).
+  const productEvaluator =
+    evaluator || new ProductEvaluator({ omega: omegaClient });
+  // OMEGA AI multi-engine relay — Gemini first, then Groq, then
+  // OpenRouter when their keys are configured; Gemini-only otherwise
+  // (zero behaviour change without keys).
+  const relayRouter =
+    relay ||
+    new RelayRouter({
+      omega: omegaClient,
+      fetchImpl: fetchFn,
+      groqApiKey: config.groqApiKey || '',
+      openRouterApiKey: config.openRouterApiKey || '',
+    });
+
   function fail(res, req, status, message, extraHeaders = {}, extraFields = {}) {
     errorBuffer.push({ method: req.method, path: req.url, status, message });
     sendJson(res, status, { error: message, ...extraFields }, extraHeaders);
@@ -451,54 +501,202 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
   }
 
   async function handleImageGenerate(req, res) {
-        const started = Date.now();
-        const raw = await readRawBody(req);
-        const body = safeJsonParse(raw);
-        if (!body || typeof body !== 'object') {
-                return fail(res, req, 400, 'invalid_json');
+    const started = Date.now();
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    try {
+      const result = await imageGen.generate({ prompt, width: body.width, height: body.height });
+      // Log metadata only — never the prompt.
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'image_generate',
+          model: result.model,
+          width: result.width,
+          height: result.height,
+          cached: result.cached,
+          latencyMs: Date.now() - started,
+        })
+      );
+      res.statusCode = 200;
+      res.setHeader('content-type', result.contentType);
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('x-image-model', result.model);
+      res.setHeader('x-image-cached', result.cached ? 'true' : 'false');
+      res.setHeader('cache-control', 'no-store');
+      return res.end(result.buffer);
+    } catch (err) {
+      if (err && err instanceof ImageGenError) {
+        switch (err.code) {
+          case 'INVALID_PROMPT':
+            return fail(res, req, 400, 'invalid_image_request');
+          case 'RATE_LIMITED':
+            return fail(res, req, 429, 'image_rate_limited', {
+              'retry-after': String(typeof err.retryAfter === 'number' ? err.retryAfter : 45),
+            });
+          case 'TIMEOUT':
+            return fail(res, req, 504, 'image_timeout');
+          default:
+            return fail(res, req, 502, 'image_upstream_error');
         }
-        const prompt = typeof body.prompt === 'string' ? body.prompt : '';
-        try {
-                const result = await imageGen.generate({ prompt, width: body.width, height: body.height });
-                // Log metadata only — never the prompt.
-                console.log(
-                          JSON.stringify({
-                                      level: 'info',
-                                      event: 'image_generate',
-                                      model: result.model,
-                                      width: result.width,
-                                      height: result.height,
-                                      cached: result.cached,
-                                      latencyMs: Date.now() - started,
-                          })
-                        );
-                res.statusCode = 200;
-                res.setHeader('content-type', result.contentType);
-         
-                res.setHeader('x-content-type-options', 'nosniff');
-                res.setHeader('x-image-model', result.model);
-                res.setHeader('x-image-cached', result.cached ? 'true' : 'false');
-                res.setHeader('cache-control', 'no-store');
-                return res.end(result.buffer);
-        } catch (err) {
-                if (err && err instanceof ImageGenError) {
-                          switch (err.code) {
-                            case 'INVALID_PROMPT':
-                                          return fail(res, req, 400, 'invalid_image_request');
-                            case 'RATE_LIMITED':
-                                          return fail(res, req, 429, 'image_rate_limited', {
-                                                          'retry-after': String(typeof err.retryAfter === 'number' ? err.retryAfter : 45),
-                                          });
-                            case 'TIMEOUT':
-                                          return fail(res, req, 504, 'image_timeout');
-                            default:
-                                          return fail(res, req, 502, 'image_upstream_error');
-                          }
-                }
-                throw err;
-        }
+      }
+      throw err;
+    }
   }
-                              async function handleSupportCheck(req, res) {
+
+  async function handleVoiceSynthesize(req, res) {
+    const started = Date.now();
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    try {
+      const result = await voiceSynth.synthesize({ text: body.text, voice: body.voice });
+      // Log metadata only — never the text.
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'voice_synthesize',
+          voice: result.voice,
+          lang: result.lang,
+          cached: result.cached,
+          latencyMs: Date.now() - started,
+        })
+      );
+      res.statusCode = 200;
+      res.setHeader('content-type', result.contentType);
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('x-voice', result.voice);
+      res.setHeader('x-voice-cached', result.cached ? 'true' : 'false');
+      res.setHeader('cache-control', 'no-store');
+      return res.end(result.buffer);
+    } catch (err) {
+      if (err && err instanceof VoiceError) {
+        switch (err.code) {
+          case 'INVALID_TEXT':
+          case 'INVALID_VOICE':
+            return fail(res, req, 400, 'invalid_voice_request');
+          case 'RATE_LIMITED':
+            return fail(res, req, 429, 'voice_rate_limited', {
+              'retry-after': String(typeof err.retryAfter === 'number' ? err.retryAfter : 60),
+            });
+          case 'TIMEOUT':
+            return fail(res, req, 504, 'voice_timeout');
+          default:
+            return fail(res, req, 502, 'voice_upstream_error');
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function handleSongCompose(req, res) {
+    const started = Date.now();
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    try {
+      const result = await songSynth.compose({
+        prompt: body.prompt,
+        durationSeconds: body.durationSeconds,
+        style: body.style,
+      });
+      // Log metadata only — never the prompt.
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'song_compose',
+          style: result.style,
+          durationSeconds: result.durationSeconds,
+          cached: result.cached,
+          latencyMs: Date.now() - started,
+        })
+      );
+      res.statusCode = 200;
+      res.setHeader('content-type', result.contentType);
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('x-song-style', result.style);
+      res.setHeader('x-song-duration', String(result.durationSeconds));
+      res.setHeader('x-song-cached', result.cached ? 'true' : 'false');
+      res.setHeader('cache-control', 'no-store');
+      return res.end(result.buffer);
+    } catch (err) {
+      if (err && err instanceof SongError) {
+        return fail(res, req, 400, 'invalid_song_request');
+      }
+      throw err;
+    }
+  }
+
+  async function handleEvaluate(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    try {
+      const result = await productEvaluator.evaluate({ product: body.product, lang: body.lang });
+      // Log metadata only — never the answer content.
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'omega_evaluate',
+          product: result.product,
+          evaluated: result.evaluated,
+          cached: result.cached,
+        })
+      );
+      return sendJson(res, 200, result);
+    } catch (err) {
+      if (err && err instanceof EvaluateError) {
+        switch (err.code) {
+          case 'INVALID_PRODUCT':
+            return fail(res, req, 400, 'invalid_evaluate_request');
+          case 'TIMEOUT':
+            return fail(res, req, 504, 'evaluate_timeout');
+          case 'RATE_LIMITED':
+            return fail(res, req, 429, 'evaluate_rate_limited', {
+              'retry-after': String(typeof err.retryAfter === 'number' ? err.retryAfter : 60),
+            });
+          default:
+            return fail(res, req, 502, 'evaluate_upstream_error');
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function handleCreditsQuote(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    try {
+      const result = quoteCredits({
+        kind: body.kind,
+        seconds: body.seconds,
+        used: body.used,
+        isCreator: body.isCreator === true,
+        isBeta: body.isBeta === true,
+      });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      if (err && err instanceof CreditsError) {
+        return fail(res, req, 400, 'invalid_credits_request');
+      }
+      throw err;
+    }
+  }
+
+  async function handleSupportCheck(req, res) {
     try {
       const result = await supportResponder.checkInbox();
       // Log metadata only — never message content, never a full address.
@@ -601,13 +799,14 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
     // CORS — les apps Figma (*.figma.site) et le portail GitHub Pages
     // appellent /api/* depuis le navigateur. Le preflight OPTIONS est
     // répondu 204 avant le rate limit (il ne consomme pas le budget).
-        if (path.startsWith('/api/')) {
-                setCorsHeaders(res);
-                if (req.method === 'OPTIONS') {
-                          res.statusCode = 204;
-                  return res.end();
-                }
-        }
+    if (path.startsWith('/api/')) {
+      setCorsHeaders(res);
+      if (req.method === 'OPTIONS') {
+        res.statusCode = 204;
+        return res.end();
+      }
+    }
+
     // Per-IP rate limit (120 req/min) — applies to every route.
     const limit = rateLimiter.check(clientIp(req));
     if (limit.limited) {
@@ -615,7 +814,10 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
     }
 
     try {
-      if (req.method === 'GET' && path === '/api/quotes') { return sendJson(res, 200, await quotesClient.getQuotes()); } if (req.method === 'GET' && path === '/api/health') {
+      if (req.method === 'GET' && path === '/api/quotes') {
+        return sendJson(res, 200, await quotesClient.getQuotes());
+      }
+      if (req.method === 'GET' && path === '/api/health') {
         return sendJson(res, 200, {
           status: 'ok',
           service: 'fame-gateway',
@@ -668,9 +870,27 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
       if (req.method === 'POST' && path === '/api/omega/ask') {
         return await handleOmega(req, res);
       }
-            if (req.method === 'POST' && path === '/api/omega/image/generate') {
-                      return await handleImageGenerate(req, res);
-            }
+      if (req.method === 'POST' && path === '/api/omega/image/generate') {
+        return await handleImageGenerate(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/omega/voice/synthesize') {
+        return await handleVoiceSynthesize(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/omega/song/compose') {
+        return await handleSongCompose(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/omega/evaluate') {
+        return await handleEvaluate(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/omega/credits/quote') {
+        return await handleCreditsQuote(req, res);
+      }
+      if (req.method === 'GET' && path === '/api/omega/credits/tiers') {
+        return sendJson(res, 200, { tiers: creditTiers(), prices: CREDIT_PRICES });
+      }
+      if (req.method === 'GET' && path === '/api/omega/capabilities') {
+        return sendJson(res, 200, { capabilities: getCapabilities() });
+      }
       if (req.method === 'GET' && path === '/api/support/status') {
         return sendJson(res, 200, supportResponder.status());
       }

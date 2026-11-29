@@ -4,11 +4,13 @@
  * Cotations en direct — sources gratuites, sans clé (Business Ultimum / OMEGA).
  *
  * Pourquoi deux sources :
+ *
  *  - Stooq d'abord : CSV quotidien gratuit, sans clé. L'endpoint « q/l/ »
  *    cité dans la mission (stooq.com/q/l/?s=spy.us&f=sd2t2ohlcv&h&e=csv)
  *    retourne 404 depuis le 28 nov. 2026 — il semble retiré. Le CSV
  *    d'historique quotidien (stooq.com/q/d/l/?s=SYMBOLE&i=d) reste la
  *    voie Stooq documentée : dernière ligne = dernière clôture.
+ *
  *  - Yahoo Finance ensuite : API chart v8 (query1.finance.yahoo.com),
  *    gratuite, sans clé, vérifiée le 28 nov. 2026 (^GSPC -> 7297,49).
  *    L'API quote v7, elle, exige un crumb (401 Unauthorized).
@@ -32,12 +34,17 @@
  */
 
 const STOOQ_DAILY_URL = 'https://stooq.com/q/d/l/?s=';
+
 const YAHOO_CHART_URL = 'https://query1.finance.yahoo.com/v8/finance/chart/';
+
 const USER_AGENT = 'fame-gateway/1.0 (+https://fame-gateway.fly.dev)';
+
 const FETCH_TIMEOUT_MS = 8000;
+
 const CACHE_TTL_MS = 60 * 1000;
 
 // Les 15 indices macro de Business Ultimum, dans l'ordre affiché par BU.
+
 const INDICES = [
   { id: 'sp500', label: 'S&P 500', stooq: '^uslc', yahoo: '^GSPC', currency: 'USD', unit: 'points' },
   { id: 'nasdaq', label: 'NASDAQ Composite', stooq: '^ndq', yahoo: '^IXIC', currency: 'USD', unit: 'points' },
@@ -56,7 +63,8 @@ const INDICES = [
   { id: 'wti', label: 'Pétrole WTI', stooq: null, yahoo: 'CL=F', currency: 'USD', unit: 'USD/baril' },
 ];
 
-const MACRO_RE = /(macro|cotation|bourse|s&p|nasdaq|dow\s*jones|euro\s*stoxx|cac\s*40|\bdax\b|ftse|nikkei|shanghai|eur\/usd|usd\/jpy|gbp\/usd|gold|brent|\bwti\b|p[eé]trole|march[ée]s?|indices?\s+boursiers?)/i;
+const MACRO_RE =
+  /(macro|cotation|bourse|s&p|nasdaq|dow\s*jones|euro\s*stoxx|cac\s*40|\bdax\b|ftse|nikkei|shanghai|eur\/usd|usd\/jpy|gbp\/usd|gold|brent|\bwti\b|p[eé]trole|march[ée]s?|indices?\s+boursiers?)/i;
 
 function needsQuotes(text) {
   return MACRO_RE.test(String(text || ''));
@@ -219,7 +227,8 @@ function formatQuotesBlock(result) {
     const date = quote.timestamp ? String(quote.timestamp).slice(0, 10) : 'date inconnue';
     return `- ${quote.label} : ${quote.value} ${quote.currency || ''}${change} (source : ${quote.source}, symbole ${quote.symbol}, cotation du ${date}, récupéré le ${result.fetchedAt})`;
   });
-  lines.unshift('[Cotations vérifiées en direct — reporte chaque valeur exactement, avec sa source et sa date. Valeur null = aucune cotation vérifiable, ne jamais inventer un cours :]'); return lines.join('\n');
+  lines.unshift('[Cotations vérifiées en direct — reporte chaque valeur exactement, avec sa source et sa date. Valeur null = aucune cotation vérifiable, ne jamais inventer un cours :]');
+  return lines.join('\n');
 }
 
 module.exports = {
