@@ -631,63 +631,63 @@ async function main() {
     assert.equal(r.headers['cache-control'], 'no-store');
   });
 
-    // ---------- CORS (browser calls from *.figma.site + GitHub Pages) ----------
-    await test('cors: OPTIONS preflight returns 204 with CORS headers', async () => {
-          const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
-          const r = await call(h, {
-                  method: 'OPTIONS',
-                  url: '/api/omega/ask',
-                  headers: {
-                            origin: 'https://cot-tacky-45821241.figma.site',
-                            'access-control-request-method': 'POST',
-                  },
-          });
-          assert.equal(r.status, 204);
-          assert.equal(r.body, '');
-          assert.equal(r.headers['access-control-allow-origin'], '*');
-          assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
-          assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+  // ---------- CORS (browser calls from *.figma.site + GitHub Pages) ----------
+  await test('cors: OPTIONS preflight returns 204 with CORS headers', async () => {
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'OPTIONS',
+      url: '/api/omega/ask',
+      headers: {
+        origin: 'https://cot-tacky-45821241.figma.site',
+        'access-control-request-method': 'POST',
+      },
     });
+    assert.equal(r.status, 204);
+    assert.equal(r.body, '');
+    assert.equal(r.headers['access-control-allow-origin'], '*');
+    assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+  });
 
   await test('cors: POST /api/omega/ask response carries Access-Control-Allow-Origin', async () => {
-          const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Réponse OMEGA de test.'] });
-          const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
-          const r = await call(h, {
-                  method: 'POST',
-                  url: '/api/omega/ask',
-                  headers: {
-                            origin: 'https://cot-tacky-45821241.figma.site',
-                            'content-type': 'application/json',
-                  },
-                  body: omegaBody('relay', 'triage', 'Bonjour, je veux un devis.'),
-          });
-          assert.equal(r.status, 200);
-          assert.equal(r.json.answer, 'Réponse OMEGA de test.');
-          assert.equal(r.headers['access-control-allow-origin'], '*');
-          assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
-          assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Réponse OMEGA de test.'] });
+    const h = createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/ask',
+      headers: {
+        origin: 'https://cot-tacky-45821241.figma.site',
+        'content-type': 'application/json',
+      },
+      body: omegaBody('relay', 'triage', 'Bonjour, je veux un devis.'),
     });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Réponse OMEGA de test.');
+    assert.equal(r.headers['access-control-allow-origin'], '*');
+    assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+  });
 
   await test('cors: GET /api/health response carries the CORS headers', async () => {
-          const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
-          const r = await call(h, {
-                  method: 'GET',
-                  url: '/api/health',
-                  headers: { origin: 'https://thastevefame.github.io' },
-          });
-          assert.equal(r.status, 200);
-          assert.equal(r.headers['access-control-allow-origin'], '*');
-          assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
-          assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'GET',
+      url: '/api/health',
+      headers: { origin: 'https://thastevefame.github.io' },
     });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['access-control-allow-origin'], '*');
+    assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+  });
 
   await test('cors: OPTIONS outside /api/* is not a preflight (404, no CORS)', async () => {
-          const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
-          const r = await call(h, { method: 'OPTIONS', url: '/other' });
-          assert.equal(r.status, 404);
-          assert.equal(r.headers['access-control-allow-origin'], undefined);
-    });
-  
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'OPTIONS', url: '/other' });
+    assert.equal(r.status, 404);
+    assert.equal(r.headers['access-control-allow-origin'], undefined);
+  });
+
   // ---------- health uptime ----------
   await test('health: GET /api/health includes uptimeSeconds (number >= 0)', async () => {
     const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
@@ -915,7 +915,7 @@ async function main() {
     assert.equal(calls[1].model, 'gemini-3.5-flash-lite');
   });
 
-    await test('omega: cascade on timeout — Flash hangs then Lite succeeds, model = Lite', async () => {
+  await test('omega: cascade on timeout — Flash hangs then Lite succeeds, model = Lite', async () => {
     const { fetchMock, calls } = geminiMock({
       'gemini-3.8-flash': [() => new Promise(() => {})], // hangs, ignores the signal
       'gemini-3.5-flash-lite': ['Réponse Lite après timeout.'],
@@ -941,6 +941,7 @@ async function main() {
     assert.equal(calls[1].model, 'gemini-3.5-flash-lite');
     assert.ok(elapsed < 2000, `cascade on timeout took ${elapsed} ms, expected ~60 ms`);
   });
+
   await test('omega: both models 429 returns 502 omega_rate_limited', async () => {
     const { fetchMock, calls } = geminiMock({
       'gemini-3.8-flash': [{ status: 429 }],
@@ -1164,7 +1165,8 @@ async function main() {
     const elapsed = Date.now() - started;
     assert.equal(r.status, 504);
     assert.equal(r.json.error, 'omega_timeout');
-    assert.ok(elapsed < 2000, `timeout took ${elapsed} ms, expected ~50 ms`);
+    // Two attempts now (Flash times out, Lite times out): ~2 x 50 ms.
+    assert.ok(elapsed < 2000, `timeout took ${elapsed} ms, expected ~100 ms`);
   });
 
   await test('omega: no API key configured returns 503 omega_unavailable', async () => {
@@ -1195,7 +1197,7 @@ async function main() {
     assert.equal(r.json.error, 'invalid_omega_request');
   });
 
-    await test('omega: omega_ai ask passes validation (deterministic escalation, no model call)', async () => {
+  await test('omega: omega_ai ask passes validation (deterministic escalation, no model call)', async () => {
     // Escalation replies are deterministic: they prove the request passes
     // validation (200, not 400 invalid_omega_request) without needing a
     // Gemini key or a network call.
@@ -1244,7 +1246,7 @@ async function main() {
     assert.equal(r.json.error, 'invalid_omega_request');
   });
 
-await test('omega: empty task or empty input returns 400', async () => {
+  await test('omega: empty task or empty input returns 400', async () => {
     const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
     const noTask = await call(h, {
       method: 'POST', url: '/api/omega/ask',
@@ -2971,146 +2973,149 @@ await test('omega: empty task or empty input returns 400', async () => {
   });
 
   // ---------- Cotations en direct (Stooq + Yahoo Finance, sans clé) ----------
-const NL = String.fromCharCode(10);
-const STOOQ_CSV = 'Date,Open,High,Low,Close,Volume' + NL + '2026-11-26,7200,7230,7190,7216.2,1000' + NL + '2026-11-27,7216.2,7300,7210,7295.67,1200' + NL;
-const YAHOO_JSON = {
-  chart: { result: [{ meta: { regularMarketPrice: 47123.45, previousClose: 46800, regularMarketTime: 1795804719, currency: 'USD' } }] },
-};
 
-function quotesFetch({ stooqOk = true, yahooOk = true } = {}) {
-  return async (url) => {
-    if (String(url).includes('stooq.com')) {
-      if (!stooqOk) return { ok: false, status: 404, text: async () => 'not found', json: async () => ({}) };
-      return { ok: true, status: 200, text: async () => STOOQ_CSV, json: async () => ({}) };
-    }
-    if (!yahooOk) return { ok: false, status: 404, text: async () => 'not found', json: async () => ({}) };
-    return { ok: true, status: 200, text: async () => JSON.stringify(YAHOO_JSON), json: async () => YAHOO_JSON };
+  const NL = String.fromCharCode(10);
+
+  const STOOQ_CSV = 'Date,Open,High,Low,Close,Volume' + NL + '2026-11-26,7200,7230,7190,7216.2,1000' + NL + '2026-11-27,7216.2,7300,7210,7295.67,1200' + NL;
+
+  const YAHOO_JSON = {
+    chart: { result: [{ meta: { regularMarketPrice: 47123.45, previousClose: 46800, regularMarketTime: 1795804719, currency: 'USD' } }] },
   };
-}
 
-await test('quotes: le CSV Stooq donne la dernière clôture et la variation', async () => {
-  const parsed = parseStooqCsv(STOOQ_CSV);
-  assert.equal(parsed.value, 7295.67);
-  assert.equal(parsed.date, '2026-11-27');
-  assert.equal(parsed.previousClose, 7216.2);
-  assert.equal(parsed.changePercent, 1.1);
-  assert.equal(parseStooqCsv(''), null);
-  assert.equal(parseStooqCsv('Date,Open,High,Low,Close,Volume' + NL), null);
-});
-
-await test('quotes: le chart Yahoo donne le prix, la variation et l’horodatage', async () => {
-  const parsed = parseYahooChart(YAHOO_JSON);
-  assert.equal(parsed.value, 47123.45);
-  assert.equal(parsed.previousClose, 46800);
-  assert.equal(parsed.changePercent, 0.69);
-  assert.ok(String(parsed.timestamp).startsWith('2026-11-27'));
-  assert.equal(parseYahooChart({}), null);
-  assert.equal(parseYahooChart({ chart: { result: [{ meta: { regularMarketPrice: -1 } }] } }), null);
-});
-
-await test('quotes: getQuotes lit Stooq d’abord (15 indices, source Stooq)', async () => {
-  const client = createQuotesClient({ fetchImpl: quotesFetch(), cacheTtlMs: 60 * 1000 });
-  const result = await client.getQuotes();
-  assert.equal(result.quotes.length, 15);
-  const sp500 = result.quotes.find((q) => q.id === 'sp500');
-  assert.equal(sp500.value, 7295.67);
-  assert.equal(sp500.source, 'Stooq');
-  assert.equal(sp500.symbol, '^uslc');
-  assert.equal(sp500.timestamp, '2026-11-27T00:00:00.000Z');
-  assert.equal(sp500.changePercent, 1.1);
-  assert.equal(sp500.currency, 'USD');
-  assert.ok(result.fetchedAt);
-  assert.ok(String(result.sources).includes('Stooq'));
-});
-
-await test('quotes: repli Yahoo Finance quand Stooq échoue', async () => {
-  const client = createQuotesClient({ fetchImpl: quotesFetch({ stooqOk: false }), cacheTtlMs: 60 * 1000 });
-  const result = await client.getQuotes();
-  const dow = result.quotes.find((q) => q.id === 'dow');
-  assert.equal(dow.value, 47123.45);
-  assert.equal(dow.source, 'Yahoo Finance');
-  assert.equal(dow.symbol, '^DJI');
-  assert.equal(dow.changePercent, 0.69);
-});
-
-await test('quotes: null avec raison quand les deux sources échouent', async () => {
-  const client = createQuotesClient({ fetchImpl: quotesFetch({ stooqOk: false, yahooOk: false }), cacheTtlMs: 60 * 1000 });
-  const result = await client.getQuotes();
-  assert.equal(result.quotes.length, 15);
-  for (const quote of result.quotes) {
-    assert.equal(quote.value, null);
-    assert.ok(quote.reason, 'chaque indice sans cotation doit avoir une raison');
+  function quotesFetch({ stooqOk = true, yahooOk = true } = {}) {
+    return async (url) => {
+      if (String(url).includes('stooq.com')) {
+        if (!stooqOk) return { ok: false, status: 404, text: async () => 'not found', json: async () => ({}) };
+        return { ok: true, status: 200, text: async () => STOOQ_CSV, json: async () => ({}) };
+      }
+      if (!yahooOk) return { ok: false, status: 404, text: async () => 'not found', json: async () => ({}) };
+      return { ok: true, status: 200, text: async () => JSON.stringify(YAHOO_JSON), json: async () => YAHOO_JSON };
+    };
   }
-  const sp500 = result.quotes.find((q) => q.id === 'sp500');
-  assert.equal(sp500.reason, 'Aucune source gratuite sans clé n’a renvoyé de cotation vérifiable (Stooq puis Yahoo Finance).');
-});
 
-await test('quotes: needsQuotes détecte les demandes macro', async () => {
-  assert.equal(needsQuotes('Quelle est la cotation du S&P 500 ?'), true);
-  assert.equal(needsQuotes('le CAC 40 aujourd’hui'), true);
-  assert.equal(needsQuotes('le cours du pétrole Brent'), true);
-  assert.equal(needsQuotes('Bonjour, comment ça va ?'), false);
-  assert.equal(needsQuotes(''), false);
-});
-
-await test('quotes: formatQuotesBlock liste chaque valeur avec source et date', async () => {
-  const block = formatQuotesBlock({
-    quotes: [
-      { id: 'sp500', label: 'S&P 500', value: 7295.67, changePercent: 1.1, currency: 'USD', source: 'Stooq', timestamp: '2026-11-27T00:00:00.000Z', reason: null },
-      { id: 'dow', label: 'Dow Jones', value: null, changePercent: null, currency: 'USD', source: null, timestamp: null, reason: 'Aucune source gratuite sans clé n’a renvoyé de cotation vérifiable (Stooq puis Yahoo Finance).' },
-    ],
+  await test('quotes: le CSV Stooq donne la dernière clôture et la variation', async () => {
+    const parsed = parseStooqCsv(STOOQ_CSV);
+    assert.equal(parsed.value, 7295.67);
+    assert.equal(parsed.date, '2026-11-27');
+    assert.equal(parsed.previousClose, 7216.2);
+    assert.equal(parsed.changePercent, 1.1);
+    assert.equal(parseStooqCsv(''), null);
+    assert.equal(parseStooqCsv('Date,Open,High,Low,Close,Volume' + NL), null);
   });
-  assert.ok(block.startsWith('[Cotations vérifiées en direct'));
-  assert.ok(block.includes('7295.67'));
-  assert.ok(block.includes('Stooq'));
-  assert.ok(block.includes('2026-11-27'));
-  assert.ok(block.includes('Dow Jones : null'));
-  assert.equal(formatQuotesBlock(null), '');
-});
 
-await test('quotes: GET /api/quotes renvoie les 15 indices', async () => {
-  const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer(), fetchImpl: quotesFetch() });
-  const r = await call(h, { method: 'GET', url: '/api/quotes' });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.quotes.length, 15);
-  const sp500 = r.json.quotes.find((q) => q.id === 'sp500');
-  assert.equal(sp500.value, 7295.67);
-  assert.equal(sp500.source, 'Stooq');
-  assert.ok(r.json.fetchedAt);
-});
+  await test('quotes: le chart Yahoo donne le prix, la variation et l’horodatage', async () => {
+    const parsed = parseYahooChart(YAHOO_JSON);
+    assert.equal(parsed.value, 47123.45);
+    assert.equal(parsed.previousClose, 46800);
+    assert.equal(parsed.changePercent, 0.69);
+    assert.ok(String(parsed.timestamp).startsWith('2026-11-27'));
+    assert.equal(parseYahooChart({}), null);
+    assert.equal(parseYahooChart({ chart: { result: [{ meta: { regularMarketPrice: -1 } }] } }), null);
+  });
 
-await test('omega: une demande macro injecte les cotations vérifiées dans le prompt Gemini', async () => {
-  const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Le S&P 500 est à 7295.67.'] });
-  const quotes = {
-    fetchedAt: '2026-11-28T00:00:00.000Z',
-    sources: 'test',
-    quotes: [
-      { id: 'sp500', label: 'S&P 500', value: 7295.67, changePercent: 1.1, previousClose: 7216.2, currency: 'USD', unit: 'points', source: 'Stooq', symbol: '^USLC', timestamp: '2026-11-27T00:00:00.000Z', reason: null },
-    ],
-  };
-  const omega = new OmegaClient({ apiKey: FAKE_KEY, timeoutMs: 5000, fetchImpl: fetchMock, quotesFn: async () => quotes });
-  const h = createHandler({ config: baseConfig(), omega, errors: new ErrorBuffer() });
-  const r = await call(h, { method: 'POST', url: '/api/omega/ask', headers: { 'content-type': 'application/json' }, body: omegaBody('business_ultimum', 'macro', 'Quelle est la cotation du S&P 500 ?') });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.answer, 'Le S&P 500 est à 7295.67.');
-  assert.ok(String(calls[0].body).includes('7295.67'), 'le prompt Gemini doit contenir la cotation vérifiée');
-  assert.ok(String(calls[0].body).includes('Cotations vérifiées en direct'), 'le prompt Gemini doit contenir l’en-tête des cotations');
-  assert.ok(r.json.quotes, 'la réponse doit inclure les cotations');
-  assert.equal(r.json.quotes.quotes[0].value, 7295.67);
-});
+  await test('quotes: getQuotes lit Stooq d’abord (15 indices, source Stooq)', async () => {
+    const client = createQuotesClient({ fetchImpl: quotesFetch(), cacheTtlMs: 60 * 1000 });
+    const result = await client.getQuotes();
+    assert.equal(result.quotes.length, 15);
+    const sp500 = result.quotes.find((q) => q.id === 'sp500');
+    assert.equal(sp500.value, 7295.67);
+    assert.equal(sp500.source, 'Stooq');
+    assert.equal(sp500.symbol, '^uslc');
+    assert.equal(sp500.timestamp, '2026-11-27T00:00:00.000Z');
+    assert.equal(sp500.changePercent, 1.1);
+    assert.equal(sp500.currency, 'USD');
+    assert.ok(result.fetchedAt);
+    assert.ok(String(result.sources).includes('Stooq'));
+  });
 
-await test('omega: une question non macro n’appelle pas les cotations', async () => {
-  let called = 0;
-  const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Bonjour.'] });
-  const omega = new OmegaClient({ apiKey: FAKE_KEY, timeoutMs: 5000, fetchImpl: fetchMock, quotesFn: async () => { called += 1; return null; } });
-  const h = createHandler({ config: baseConfig(), omega, errors: new ErrorBuffer() });
-  const r = await call(h, { method: 'POST', url: '/api/omega/ask', headers: { 'content-type': 'application/json' }, body: omegaBody('business_ultimum', 'brief', 'Bonjour, prépare-moi un résumé.') });
-  assert.equal(r.status, 200);
-  assert.equal(called, 0);
-  assert.equal(r.json.quotes, undefined);
-});
+  await test('quotes: repli Yahoo Finance quand Stooq échoue', async () => {
+    const client = createQuotesClient({ fetchImpl: quotesFetch({ stooqOk: false }), cacheTtlMs: 60 * 1000 });
+    const result = await client.getQuotes();
+    const dow = result.quotes.find((q) => q.id === 'dow');
+    assert.equal(dow.value, 47123.45);
+    assert.equal(dow.source, 'Yahoo Finance');
+    assert.equal(dow.symbol, '^DJI');
+    assert.equal(dow.changePercent, 0.69);
+  });
 
-await test('invest: connector-refused order is recorded with its reason', async () => {
+  await test('quotes: null avec raison quand les deux sources échouent', async () => {
+    const client = createQuotesClient({ fetchImpl: quotesFetch({ stooqOk: false, yahooOk: false }), cacheTtlMs: 60 * 1000 });
+    const result = await client.getQuotes();
+    assert.equal(result.quotes.length, 15);
+    for (const quote of result.quotes) {
+      assert.equal(quote.value, null);
+      assert.ok(quote.reason, 'chaque indice sans cotation doit avoir une raison');
+    }
+    const sp500 = result.quotes.find((q) => q.id === 'sp500');
+    assert.equal(sp500.reason, 'Aucune source gratuite sans clé n’a renvoyé de cotation vérifiable (Stooq puis Yahoo Finance).');
+  });
+
+  await test('quotes: needsQuotes détecte les demandes macro', async () => {
+    assert.equal(needsQuotes('Quelle est la cotation du S&P 500 ?'), true);
+    assert.equal(needsQuotes('le CAC 40 aujourd’hui'), true);
+    assert.equal(needsQuotes('le cours du pétrole Brent'), true);
+    assert.equal(needsQuotes('Bonjour, comment ça va ?'), false);
+    assert.equal(needsQuotes(''), false);
+  });
+
+  await test('quotes: formatQuotesBlock liste chaque valeur avec source et date', async () => {
+    const block = formatQuotesBlock({
+      quotes: [
+        { id: 'sp500', label: 'S&P 500', value: 7295.67, changePercent: 1.1, currency: 'USD', source: 'Stooq', timestamp: '2026-11-27T00:00:00.000Z', reason: null },
+        { id: 'dow', label: 'Dow Jones', value: null, changePercent: null, currency: 'USD', source: null, timestamp: null, reason: 'Aucune source gratuite sans clé n’a renvoyé de cotation vérifiable (Stooq puis Yahoo Finance).' },
+      ],
+    });
+    assert.ok(block.startsWith('[Cotations vérifiées en direct'));
+    assert.ok(block.includes('7295.67'));
+    assert.ok(block.includes('Stooq'));
+    assert.ok(block.includes('2026-11-27'));
+    assert.ok(block.includes('Dow Jones : null'));
+    assert.equal(formatQuotesBlock(null), '');
+  });
+
+  await test('quotes: GET /api/quotes renvoie les 15 indices', async () => {
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer(), fetchImpl: quotesFetch() });
+    const r = await call(h, { method: 'GET', url: '/api/quotes' });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.quotes.length, 15);
+    const sp500 = r.json.quotes.find((q) => q.id === 'sp500');
+    assert.equal(sp500.value, 7295.67);
+    assert.equal(sp500.source, 'Stooq');
+    assert.ok(r.json.fetchedAt);
+  });
+
+  await test('omega: une demande macro injecte les cotations vérifiées dans le prompt Gemini', async () => {
+    const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Le S&P 500 est à 7295.67.'] });
+    const quotes = {
+      fetchedAt: '2026-11-28T00:00:00.000Z',
+      sources: 'test',
+      quotes: [
+        { id: 'sp500', label: 'S&P 500', value: 7295.67, changePercent: 1.1, previousClose: 7216.2, currency: 'USD', unit: 'points', source: 'Stooq', symbol: '^USLC', timestamp: '2026-11-27T00:00:00.000Z', reason: null },
+      ],
+    };
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, timeoutMs: 5000, fetchImpl: fetchMock, quotesFn: async () => quotes });
+    const h = createHandler({ config: baseConfig(), omega, errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'POST', url: '/api/omega/ask', headers: { 'content-type': 'application/json' }, body: omegaBody('business_ultimum', 'macro', 'Quelle est la cotation du S&P 500 ?') });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.answer, 'Le S&P 500 est à 7295.67.');
+    assert.ok(String(calls[0].body).includes('7295.67'), 'le prompt Gemini doit contenir la cotation vérifiée');
+    assert.ok(String(calls[0].body).includes('Cotations vérifiées en direct'), 'le prompt Gemini doit contenir l’en-tête des cotations');
+    assert.ok(r.json.quotes, 'la réponse doit inclure les cotations');
+    assert.equal(r.json.quotes.quotes[0].value, 7295.67);
+  });
+
+  await test('omega: une question non macro n’appelle pas les cotations', async () => {
+    let called = 0;
+    const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Bonjour.'] });
+    const omega = new OmegaClient({ apiKey: FAKE_KEY, timeoutMs: 5000, fetchImpl: fetchMock, quotesFn: async () => { called += 1; return null; } });
+    const h = createHandler({ config: baseConfig(), omega, errors: new ErrorBuffer() });
+    const r = await call(h, { method: 'POST', url: '/api/omega/ask', headers: { 'content-type': 'application/json' }, body: omegaBody('business_ultimum', 'brief', 'Bonjour, prépare-moi un résumé.') });
+    assert.equal(r.status, 200);
+    assert.equal(called, 0);
+    assert.equal(r.json.quotes, undefined);
+  });
+
+  await test('invest: connector-refused order is recorded with its reason', async () => {
     const { h } = investSetup({
       signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
       ndaxState: {
@@ -3125,182 +3130,183 @@ await test('invest: connector-refused order is recorded with its reason', async 
   });
 
   // ---------- OMEGA AI image generation (Pollinations free tier) ----------
-    const FAKE_JPEG = Buffer.from([
-          0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
-        ]);
-    function imageFetchMock({ status = 200, contentType = 'image/jpeg', body = FAKE_JPEG } = {} {
-          const calls = [];
-          const fn = async (url, opts) => {
-                  calls.push({ url, opts });
-                  return {
-                            status,
-                            ok: status >= 200 && status < 300,
-                            headers: {
-                                        get: (name) =>
-                                                      String(name).toLowerCase() === 'content-type' ? contentType : null,
-                            },
-                            arrayBuffer: async () =>
-                                        body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
-                  };
-          }
-                fn.calls = calls;
-          return fn;
-    }
-    function makeBinaryRes() {
-          const res = {
-                  statusCode: 200,
-                  headers: {},
-                  chunks: [],
-                  setHeader(k, v) {
-                            this.headers[k.toLowerCase()] = v;
-                  },
-                  end(chunk) {
-                            if (chunk !== undefined) {
-                                        this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-                            }
-                  },
-          };
-          return res;
-    }
-    async function callBinary(handler, opts) {
-          const req = makeReq(opts);
-          const res = makeBinaryRes();
-          await handler(req, res);
-          return { status: res.statusCode, headers: res.headers, body: Buffer.concat(res.chunks) };
-    }
-    function imageHandler(fetchMock) {
-          return createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
-    }
-  
-  await test('imagegen: empty and over-long prompts are rejected', async () => {
-        const { ImageGenerator } = require('../src/imagegen');
-        const gen = new ImageGenerator({ fetchImpl: imageFetchMock() });
-        await assert.rejects(gen.generate({ prompt: '   ' }), (e) => e.code === 'INVALID_PROMPT');
-        await assert.rejects(gen.generate({ prompt: 'x'.repeat(1001) }), (e) => e.code === 'INVALID_PROMPT');
-        await assert.rejects(gen.generate({}), (e) => e.code === 'INVALID_PROMPT');
-  });
-  
-  await test('imagegen: sizes clamp to the free-tier range and the URL is deterministic', async () => {
-        const { ImageGenerator } = require('../src/imagegen');
-        const fetchMock = imageFetchMock();
-        const gen = new ImageGenerator({ fetchImpl: fetchMock });
-        const r = await gen.generate({ prompt: 'red clock', width: 100, height: 5000 });
-        assert.equal(r.width, 256);
-        assert.equal(r.height, 768);
-        assert.equal(r.model, 'flux');
-        assert.equal(r.cached, false);
-        assert.ok(Buffer.isBuffer(r.buffer));
-        const url = fetchMock.calls[0].url;
-        assert.ok(url.startsWith('https://image.pollinations.ai/prompt/red%20clock?'));
-        assert.ok(url.includes('width=256'));
-        assert.ok(url.includes('height=768'));
-        assert.ok(url.includes('model=flux'));
-        assert.ok(url.includes('nologo=true'));
-        const gen2 = new ImageGenerator({ fetchImpl: imageFetchMock() });
-        const url2 = gen2.buildUrl('red clock', 256, 768);
-        assert.equal(url, url2);
-  });
-  
-  await test('imagegen: second identical prompt is served from cache without a second fetch', async () => {
-        const { ImageGenerator } = require('../src/imagegen');
-        const fetchMock = imageFetchMock();
-        const gen = new ImageGenerator({ fetchImpl: fetchMock });
-        const first = await gen.generate({ prompt: 'blue ocean' });
-        const second = await gen.generate({ prompt: 'blue ocean' });
-        assert.equal(fetchMock.calls.length, 1);
-        assert.equal(first.cached, false);
-        assert.equal(second.cached, true);
-        assert.ok(second.buffer.equals(first.buffer));
-  });
-  
-  await test('imagegen: 429, 402 (free limit) , 500 and non-image responses become honest errors', async () => {
-        const { ImageGenerator } = require('../src/imagegen');
-        const limited = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 429 }) });
-        await assert.rejects(limited.generate({ prompt: 'x' }), (e) => e.code === 'RATE_LIMITED');
-        const freeLimit = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 402 }) });
-        await assert.rejects(
-                freeLimit.generate({ prompt: 'x' }),
-                (e) => e.code === 'RATE_LIMITED' && e.retryAfter === 45
-                      );
-        const broken = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 500 }) });
-        await assert.rejects(broken.generate({ prompt: 'x' }), (e) => e.code === 'UPSTREAM');
-        const html = new ImageGenerator({
-                fetchImpl: imageFetchMock({ status: 200, contentType: 'text/html', body: Buffer.from('<html>') }),
-        });
-        await assert.rejects(html.generate({ prompt: 'x' }), (e) => e.code === 'UPSTREAM');
-  });
-  
-  await test('image route: valid prompt returns the JPEG bytes with image headers', async () => {
-        const fetchMock = imageFetchMock();
-        const h = imageHandler(fetchMock);
-        const r = await callBinary(h, {
-                method: 'POST',
-                url: '/api/omega/image/generate',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ prompt: 'red clock', width: 512, height: 512 }),
-        });
-        assert.equal(r.status, 200);
-        assert.equal(r.headers['content-type'], 'image/jpeg');
-        assert.equal(r.headers['x-image-model'], 'flux');
-        assert.equal(r.headers['x-image-cached'], 'false');
-        assert.ok(r.body.equals(FAKE_JPEG));
-        assert.equal(fetchMock.calls.length, 1);
-  });
-  
-  await test('image route: missing, empty and over-long prompts return 400 invalid_image_request', async () => {
-        const h = imageHandler(imageFetchMock());
-        for (const body of [{}, { prompt: '' }, { prompt: '   ' }, { prompt: 'x'.repeat(1001) }]) {
-                const r = await call(h, {
-                          method: 'POST',
-                          url: '/api/omega/image/generate',
-                          headers: { 'content-type': 'application/json' },
-                          body: JSON.stringify(body),
-                });
-                assert.equal(r.status, 400);
-                assert.equal(r.json.error, 'invalid_image_request');
+  const FAKE_JPEG = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+  ]);
+  function imageFetchMock({ status = 200, contentType = 'image/jpeg', body = FAKE_JPEG } = {}) {
+    const calls = [];
+    const fn = async (url, opts) => {
+      calls.push({ url, opts });
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        headers: {
+          get: (name) =>
+            String(name).toLowerCase() === 'content-type' ? contentType : null,
+        },
+        arrayBuffer: async () =>
+          body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+      };
+    };
+    fn.calls = calls;
+    return fn;
+  }
+  function makeBinaryRes() {
+    const res = {
+      statusCode: 200,
+      headers: {},
+      chunks: [],
+      setHeader(k, v) {
+        this.headers[k.toLowerCase()] = v;
+      },
+      end(chunk) {
+        if (chunk !== undefined) {
+          this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
         }
+      },
+    };
+    return res;
+  }
+  async function callBinary(handler, opts) {
+    const req = makeReq(opts);
+    const res = makeBinaryRes();
+    await handler(req, res);
+    return { status: res.statusCode, headers: res.headers, body: Buffer.concat(res.chunks) };
+  }
+  function imageHandler(fetchMock) {
+    return createHandler({ config: baseConfig(), fetchImpl: fetchMock, errors: new ErrorBuffer() });
+  }
+
+  await test('imagegen: empty and over-long prompts are rejected', async () => {
+    const { ImageGenerator } = require('../src/imagegen');
+    const gen = new ImageGenerator({ fetchImpl: imageFetchMock() });
+    await assert.rejects(gen.generate({ prompt: '   ' }), (e) => e.code === 'INVALID_PROMPT');
+    await assert.rejects(gen.generate({ prompt: 'x'.repeat(1001) }), (e) => e.code === 'INVALID_PROMPT');
+    await assert.rejects(gen.generate({}), (e) => e.code === 'INVALID_PROMPT');
   });
-  
+
+  await test('imagegen: sizes clamp to the free-tier range and the URL is deterministic', async () => {
+    const { ImageGenerator } = require('../src/imagegen');
+    const fetchMock = imageFetchMock();
+    const gen = new ImageGenerator({ fetchImpl: fetchMock });
+    const r = await gen.generate({ prompt: 'red clock', width: 100, height: 5000 });
+    assert.equal(r.width, 256);
+    assert.equal(r.height, 768);
+    assert.equal(r.model, 'flux');
+    assert.equal(r.cached, false);
+    assert.ok(Buffer.isBuffer(r.buffer));
+    const url = fetchMock.calls[0].url;
+    assert.ok(url.startsWith('https://image.pollinations.ai/prompt/red%20clock?'));
+    assert.ok(url.includes('width=256'));
+    assert.ok(url.includes('height=768'));
+    assert.ok(url.includes('model=flux'));
+    assert.ok(url.includes('nologo=true'));
+    const gen2 = new ImageGenerator({ fetchImpl: imageFetchMock() });
+    const url2 = gen2.buildUrl('red clock', 256, 768);
+    assert.equal(url, url2);
+  });
+
+  await test('imagegen: second identical prompt is served from cache without a second fetch', async () => {
+    const { ImageGenerator } = require('../src/imagegen');
+    const fetchMock = imageFetchMock();
+    const gen = new ImageGenerator({ fetchImpl: fetchMock });
+    const first = await gen.generate({ prompt: 'blue ocean' });
+    const second = await gen.generate({ prompt: 'blue ocean' });
+    assert.equal(fetchMock.calls.length, 1);
+    assert.equal(first.cached, false);
+    assert.equal(second.cached, true);
+    assert.ok(second.buffer.equals(first.buffer));
+  });
+
+  await test('imagegen: 429, 402 (free limit) , 500 and non-image responses become honest errors', async () => {
+    const { ImageGenerator } = require('../src/imagegen');
+    const limited = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 429 }) });
+    await assert.rejects(limited.generate({ prompt: 'x' }), (e) => e.code === 'RATE_LIMITED');
+    const freeLimit = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 402 }) });
+    await assert.rejects(
+      freeLimit.generate({ prompt: 'x' }),
+      (e) => e.code === 'RATE_LIMITED' && e.retryAfter === 45
+    );
+    const broken = new ImageGenerator({ fetchImpl: imageFetchMock({ status: 500 }) });
+    await assert.rejects(broken.generate({ prompt: 'x' }), (e) => e.code === 'UPSTREAM');
+    const html = new ImageGenerator({
+      fetchImpl: imageFetchMock({ status: 200, contentType: 'text/html', body: Buffer.from('<html>') }),
+    });
+    await assert.rejects(html.generate({ prompt: 'x' }), (e) => e.code === 'UPSTREAM');
+  });
+
+  await test('image route: valid prompt returns the JPEG bytes with image headers', async () => {
+    const fetchMock = imageFetchMock();
+    const h = imageHandler(fetchMock);
+    const r = await callBinary(h, {
+      method: 'POST',
+      url: '/api/omega/image/generate',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'red clock', width: 512, height: 512 }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-type'], 'image/jpeg');
+    assert.equal(r.headers['x-image-model'], 'flux');
+    assert.equal(r.headers['x-image-cached'], 'false');
+    assert.ok(r.body.equals(FAKE_JPEG));
+    assert.equal(fetchMock.calls.length, 1);
+  });
+
+  await test('image route: missing, empty and over-long prompts return 400 invalid_image_request', async () => {
+    const h = imageHandler(imageFetchMock());
+    for (const body of [{}, { prompt: '' }, { prompt: '   ' }, { prompt: 'x'.repeat(1001) }]) {
+      const r = await call(h, {
+        method: 'POST',
+        url: '/api/omega/image/generate',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 400);
+      assert.equal(r.json.error, 'invalid_image_request');
+    }
+  });
+
   await test('image route: upstream 429 becomes 429 image_rate_limited with retry-after', async () => {
-        const h = imageHandler(imageFetchMock({ status: 429 }));
-        const r = await call(h, {
-                method: 'POST',
-                url: '/api/omega/image/generate',
-              headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ prompt: 'red clock' }),
-        });
-        assert.equal(r.status, 429);
-        assert.equal(r.json.error, 'image_rate_limited');
-        assert.equal(r.headers['retry-after'], '45');
+    const h = imageHandler(imageFetchMock({ status: 429 }));
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/image/generate',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'red clock' }),
+    });
+    assert.equal(r.status, 429);
+    assert.equal(r.json.error, 'image_rate_limited');
+    assert.equal(r.headers['retry-after'], '45');
   });
-  
+
   await test('image route: upstream 500 becomes 502 image_upstream_error; bad JSON is 400', async () => {
-        const h = imageHandler(imageFetchMock({ status: 500 }));
-        const r = await call(h, {
-                method: 'POST',
-                url: '/api/omega/image/generate',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ prompt: 'red clock' }),
-        });
-      assert.equal(r.status, 502);
-        assert.equal(r.json.error, 'image_upstream_error');
-        const h2 = imageHandler(imageFetchMock());
-        const bad = await call(h2, {
-                method: 'POST',
-                url: '/api/omega/image/generate',
-                headers: { 'content-type': 'application/json' },
-                body: '{not json',
-        });
-        assert.equal(bad.status, 400);
-        assert.equal(bad.json.error, 'invalid_json');
+    const h = imageHandler(imageFetchMock({ status: 500 }));
+    const r = await call(h, {
+      method: 'POST',
+      url: '/api/omega/image/generate',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'red clock' }),
+    });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.error, 'image_upstream_error');
+    const h2 = imageHandler(imageFetchMock());
+    const bad = await call(h2, {
+      method: 'POST',
+      url: '/api/omega/image/generate',
+      headers: { 'content-type': 'application/json' },
+      body: '{not json',
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.error, 'invalid_json');
   });
-  
+
   await test('imagegen config: IMAGEGEN_TIMEOUT_MS defaults to 45000 and honours env', async () => {
-        assert.equal(loadConfig({}).imagegenTimeoutMs, 45000);
-        assert.equal(loadConfig({ IMAGEGEN_TIMEOUT_MS: '5000' }).imagegenTimeoutMs, 5000);
-        assert.equal(loadConfig({ IMAGEGEN_TIMEOUT_MS: 'nope' }).imagegenTimeoutMs, 45000);
+    assert.equal(loadConfig({}).imagegenTimeoutMs, 45000);
+    assert.equal(loadConfig({ IMAGEGEN_TIMEOUT_MS: '5000' }).imagegenTimeoutMs, 5000);
+    assert.equal(loadConfig({ IMAGEGEN_TIMEOUT_MS: 'nope' }).imagegenTimeoutMs, 45000);
   });
-    console.log(`\n${passed} passed, ${failed} failed`);
+
+  console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) {
     console.log('Failures:\n' + failures.map((f) => ' - ' + f).join('\n'));
     process.exitCode = 1;

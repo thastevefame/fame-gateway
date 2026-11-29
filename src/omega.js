@@ -4,8 +4,8 @@
  * OMEGA AI® client — Gemini API (Google AI Studio, free tier).
  *
  * Performance design (spec: ~/workspace/relais/omega-ai-spec.md):
- *  - Model cascade: gemini-3.8-flash, then gemini-3.5-flash-lite on 429
- *    AND on 503 (Gemini overload — the 28 nov. 2026 outage: 503
+ *  - Model cascade: gemini-3.8-flash, then gemini-3.5-flash-lite on 429,
+ *    on 503 (Gemini overload — the 28 nov. 2026 outage: 503
  *    "high demand" + timeouts) AND on timeout (a hung first model falls
  *    back to Lite instead of failing the request). One fallback attempt only.
  *  - Frozen integration knowledge (src/knowledge.js, Grok + Gemini +
@@ -28,11 +28,11 @@
  *  - Coalescing: two identical in-flight calls share one fetch.
  *  - Timeout 15 s per call (AbortSignal.timeout + Promise.race, same double
  *    protection as the Alpaca proxy — covers fetch impls that ignore the
- *    signal). Raised from 8 s on 28 nov. 2026 (optimisation pass):
- *    measured long answers need > 8 s (5/8 product evaluations cut off at
- *    8 s) while short Lite answers take 0.8-1.5 s. Worst case 2 x 15 s =
- *    30 s, inside Fly's 60 s proxy window and Node's 300 s default;
- *    tunable without a code change via OMEGA_TIMEOUT_MS.
+ *    signal). Raised from 8 s on 28 nov. 2026 (optimisation pass): measured
+ *    long answers need > 8 s (5/8 product evaluations cut off at 8 s) while
+ *    short Lite answers take 0.8-1.5 s. Worst case 2 x 15 s = 30 s, inside
+ *    Fly's 60 s proxy window and Node's 300 s default; tunable without a
+ *    code change via OMEGA_TIMEOUT_MS.
  *  - Research (task 'research' or research: true): OMEGA AI first searches
  *    the web (DuckDuckGo HTML, no API key — see src/websearch.js), sends
  *    the results to the model and returns the sources [{title, url}].
@@ -66,7 +66,8 @@
  */
 
 const crypto = require('node:crypto');
-const { searchWeb } = require('./websearch'); const { getQuotes: fetchLiveQuotes, needsQuotes, formatQuotesBlock } = require('./quotes');
+const { searchWeb } = require('./websearch');
+const { getQuotes: fetchLiveQuotes, needsQuotes, formatQuotesBlock } = require('./quotes');
 const { knowledgeBlock } = require('./knowledge');
 const { SUPPORT_FACTS, BLOCK_PATTERNS, SUPPORT_ADDRESS } = require('./support');
 
@@ -119,7 +120,9 @@ const TEMPERATURES = { relay: 0.7, marketpulse: 0.3, business_ultimum: 0.5, omeg
 // ---- Customer service tasks: 'customer_service', 'debug', 'updates' ----
 // Frozen facts come from src/support.js (single source of truth). The
 // per-product lines are SUPPORT_FACTS lines 0-2 (Relay, MarketPulse,
-// Business Ultimum) and the common lines are the rest.
+// Business Ultimum) and the common lines are the rest. The OMEGA AI line
+// lives here, not in SUPPORT_FACTS (its pricing is not part of the
+// autoresponder's frozen facts).
 const SUPPORT_TASKS = ['customer_service', 'debug', 'updates'];
 
 const SUPPORT_FACT_LINES = String(SUPPORT_FACTS).split('\n');
@@ -178,7 +181,7 @@ const NO_UPDATE_INFO = {
     '. — The Fame Software team',
 };
 
-/** Frozen facts for one product (or all three when product is undefined). */
+/** Frozen facts for one product (or all four when product is undefined). */
 function customerServiceFacts(product) {
   const lines = product
     ? [PRODUCT_FACT_LINES[product]]
@@ -215,15 +218,15 @@ function buildCustomerServiceInput(text, product) {
   return (
     'Tu es l\u2019assistant du service à la clientèle de Fame Software. Réponds à ce message client ' +
     'avec un ton serviable et professionnel, en français, ou en anglais si le message est en anglais. ' +
-    'Réponse courte et actionnable, signée « L\u2019équipe Fame Software ».' + '\n\n' +
-    'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre, aucune date, aucun prix) :' + '\n' +
+    'Réponse courte et actionnable, signée « L\u2019équipe Fame Software ».\n\n' +
+    'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre, aucune date, aucun prix) :\n' +
     customerServiceFacts(product) +
     '\n\nRÈGLES : ne promets jamais de profit ; ne donne jamais de conseil financier ; ' +
     'ne demande et ne fournis jamais d\u2019info bancaire ni de mot de passe ; ' +
     'si la demande concerne un remboursement, un mot de passe, un compte ou une carte bancaire, ' +
     'un virement ou un envoi d\u2019argent, ou si elle ressemble à du hameçonnage ou du spam, ' +
-    'réponds uniquement que la demande a été transmise à l\u2019équipe support, sans traiter le sujet.' + '\n\n' +
-    'Message du client :' + '\n' +
+    'réponds uniquement que la demande a été transmise à l\u2019équipe support, sans traiter le sujet.\n\n' +
+    'Message du client :\n' +
     text
   );
 }
@@ -231,22 +234,22 @@ function buildCustomerServiceInput(text, product) {
 function buildDebugInput(text, log) {
   const logPart =
     typeof log === 'string' && log.trim()
-      ? '\n\nJournal d\u2019erreur fourni :' + '\n' + log.slice(0, 4000)
+      ? '\n\nJournal d\u2019erreur fourni :\n' + log.slice(0, 4000)
       : '';
   return (
     'Tu es l\u2019assistant technique de Fame Software. Analyse ce bug ou ce problème et renvoie un diagnostic : ' +
     'cause probable, étapes de dépannage, correctif proposé. ' +
-    'Tu ne modifies jamais de code ni de données — diagnostic et proposition seulement.' + '\n\n' +
+    'Tu ne modifies jamais de code ni de données — diagnostic et proposition seulement.\n\n' +
     'RÈGLES : n\u2019invente aucun correctif ni aucune donnée ; si le problème touche à l\u2019argent, aux mots de passe ' +
     'ou aux comptes bancaires, ou si le diagnostic est incertain, réponds uniquement que le problème a été ' +
     'transmis à l\u2019équipe technique, sans proposer de correctif. ' +
-    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.' + '\n\n' +
-    'FAITS CONNUS :' + '\n' +
+    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.\n\n' +
+    'FAITS CONNUS :\n' +
     SUPPORT_FACTS +
     '\nContact support : ' +
     SUPPORT_ADDRESS +
     '.' +
-    '\n\nProblème signalé :' + '\n' +
+    '\n\nProblème signalé :\n' +
     text +
     logPart
   );
@@ -256,12 +259,12 @@ function buildUpdatesInput(text, versionText) {
   return (
     'Tu es l\u2019assistant de Fame Software. Résume clairement les nouveautés et la mise à jour à appliquer, ' +
     'à partir des données de version fournies ci-dessous. ' +
-    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.' + '\n\n' +
+    'Réponds en français, ou en anglais si le message est en anglais. Réponse courte et actionnable.\n\n' +
     'RÈGLES : utilise uniquement les données de version fournies — n\u2019invente aucune version, aucune date, ' +
-    'aucune nouveauté ; si une information manque, dis-le au lieu de la deviner.' + '\n\n' +
-    'Données de version :' + '\n' +
+    'aucune nouveauté ; si une information manque, dis-le au lieu de la deviner.\n\n' +
+    'Données de version :\n' +
     versionText +
-    '\n\nMessage :' + '\n' +
+    '\n\nMessage :\n' +
     text
   );
 }
@@ -389,7 +392,16 @@ class OmegaClient {
     this.searchFn =
       typeof searchFn === 'function'
         ? searchFn
-        : (query) => searchWeb(query, { fetchFn: this.fetchFn, timeoutMs: SEARCH_TIMEOUT_MS }); this.quotesFn = typeof quotesFn === 'function' ? quotesFn : (quotesFn === null ? null : () => fetchLiveQuotes({ fetchImpl: this.fetchFn }));
+        : (query) => searchWeb(query, { fetchFn: this.fetchFn, timeoutMs: SEARCH_TIMEOUT_MS });
+    // Live market quotes (macro questions only): injected in tests,
+    // otherwise the real quotes client over this client's fetch. A null
+    // quotesFn disables the enrichment entirely (never a fake quote).
+    this.quotesFn =
+      typeof quotesFn === 'function'
+        ? quotesFn
+        : quotesFn === null
+          ? null
+          : () => fetchLiveQuotes({ fetchImpl: this.fetchFn });
   }
 
   /** Single Gemini call for one model. Throws OmegaError on failure. */
@@ -485,7 +497,7 @@ class OmegaClient {
 
   /**
    * Ask OMEGA AI.
-   * Returns { answer, confidence?, model, cached, latencyMs, sources?, quotes? }.
+   * Returns { answer, confidence?, model, cached, latencyMs, sources? }.
    * Research: when task === 'research' or research === true, OMEGA AI
    * first searches the web with the input as the query, then sends the
    * results (titles + URLs + snippets) to the model and returns the
@@ -553,7 +565,8 @@ class OmegaClient {
     if (hit && this.now() <= hit.expiresAt) {
       const result = { answer: hit.answer, model: hit.model, cached: true };
       if (hit.confidence !== undefined) result.confidence = hit.confidence;
-      if (hit.sources !== undefined) result.sources = hit.sources; if (hit.quotes !== undefined) result.quotes = hit.quotes;
+      if (hit.sources !== undefined) result.sources = hit.sources;
+      if (hit.quotes !== undefined) result.quotes = hit.quotes;
       result.latencyMs = Math.max(0, this.now() - started);
       return result;
     }
@@ -601,7 +614,21 @@ class OmegaClient {
 
       // Web search first (research only). A failed or empty search is
       // not an error: the model answers from the plain input instead.
-      let quotes = null; if (needsQuotes(text) && typeof this.quotesFn === 'function') { try { quotes = await Promise.race([this.quotesFn(), new Promise((resolve) => setTimeout(() => resolve(null), 5000))]); } catch { quotes = null; } } let sources = [];
+      // Live market quotes first (macro questions only): fetched when
+      // the message matches a market topic; a failed or slow fetch
+      // never blocks the answer (5 s cap, null on failure).
+      let quotes = null;
+      if (needsQuotes(text) && typeof this.quotesFn === 'function') {
+        try {
+          quotes = await Promise.race([
+            this.quotesFn(),
+            new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+          ]);
+        } catch {
+          quotes = null;
+        }
+      }
+      let sources = [];
       let modelInput = text;
       if (doResearch) {
         try {
@@ -639,7 +666,8 @@ class OmegaClient {
       // unverified figures as indicative. Selection uses the original
       // user text, not the search results or the wrapped input.
       const kb = knowledgeBlock(text);
-      if (kb) modelInput += '\n\n' + kb; if (quotes) modelInput += String.fromCharCode(10, 10) + formatQuotesBlock(quotes);
+      if (kb) modelInput += '\n\n' + kb;
+      if (quotes) modelInput += '\n\n' + formatQuotesBlock(quotes);
 
       let lastRetryable = null;
       let modelText = null;
@@ -688,7 +716,8 @@ class OmegaClient {
 
       const result = { answer, model: modelUsed, cached: false };
       if (confidence !== undefined) result.confidence = confidence;
-      if (doResearch) result.sources = sources; if (quotes) result.quotes = quotes;
+      if (doResearch) result.sources = sources;
+      if (quotes) result.quotes = quotes;
 
       // Store in cache (success only — errors are never cached).
       if (this.cache.size >= MAX_CACHE_ENTRIES) {
@@ -700,7 +729,8 @@ class OmegaClient {
         answer,
         confidence,
         model: modelUsed,
-        sources: doResearch ? sources : undefined, quotes: quotes || undefined,
+        sources: doResearch ? sources : undefined,
+        quotes: quotes || undefined,
       });
       return result;
     })();
