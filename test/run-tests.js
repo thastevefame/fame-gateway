@@ -17,6 +17,7 @@ const { searchWeb, fetchPageText, parseDuckDuckGo } = require('../src/websearch'
 const { SupportResponder, createNullGmailClient, classifyMessage } = require('../src/support');
 const { KNOWLEDGE, SOURCES, STATUSES, selectKnowledge, formatKnowledge, knowledgeBlock } = require('../src/knowledge');
 const { parseDirection } = require('../src/invest');
+const { createQuotesClient, parseStooqCsv, parseYahooChart, needsQuotes, formatQuotesBlock } = require('../src/quotes');
 
 let passed = 0;
 let failed = 0;
@@ -2969,7 +2970,147 @@ await test('omega: empty task or empty input returns 400', async () => {
     assert.equal(bad4.json.error, 'invalid_kill_request');
   });
 
-  await test('invest: connector-refused order is recorded with its reason', async () => {
+  // ---------- Cotations en direct (Stooq + Yahoo Finance, sans clé) ----------
+const NL = String.fromCharCode(10);
+const STOOQ_CSV = 'Date,Open,High,Low,Close,Volume' + NL + '2026-11-26,7200,7230,7190,7216.2,1000' + NL + '2026-11-27,7216.2,7300,7210,7295.67,1200' + NL;
+const YAHOO_JSON = {
+  chart: { result: [{ meta: { regularMarketPrice: 47123.45, previousClose: 46800, regularMarketTime: 1795804719, currency: 'USD' } }] },
+};
+
+function quotesFetch({ stooqOk = true, yahooOk = true } = {}) {
+  return async (url) => {
+    if (String(url).includes('stooq.com')) {
+      if (!stooqOk) return { ok: false, status: 404, text: async () => 'not found', json: async () => ({}) };
+      return { ok: true, status: 200, text: async () => STOOQ_CSV, json: async () => ({}) };
+    }
+    if (!yahooOk) return { ok: false, status: 404, text: async () => 'not found', json: async () => ({}) };
+    return { ok: true, status: 200, text: async () => JSON.stringify(YAHOO_JSON), json: async () => YAHOO_JSON };
+  };
+}
+
+await test('quotes: le CSV Stooq donne la dernière clôture et la variation', async () => {
+  const parsed = parseStooqCsv(STOOQ_CSV);
+  assert.equal(parsed.value, 7295.67);
+  assert.equal(parsed.date, '2026-11-27');
+  assert.equal(parsed.previousClose, 7216.2);
+  assert.equal(parsed.changePercent, 1.1);
+  assert.equal(parseStooqCsv(''), null);
+  assert.equal(parseStooqCsv('Date,Open,High,Low,Close,Volume' + NL), null);
+});
+
+await test('quotes: le chart Yahoo donne le prix, la variation et l’horodatage', async () => {
+  const parsed = parseYahooChart(YAHOO_JSON);
+  assert.equal(parsed.value, 47123.45);
+  assert.equal(parsed.previousClose, 46800);
+  assert.equal(parsed.changePercent, 0.69);
+  assert.ok(String(parsed.timestamp).startsWith('2026-11-27'));
+  assert.equal(parseYahooChart({}), null);
+  assert.equal(parseYahooChart({ chart: { result: [{ meta: { regularMarketPrice: -1 } }] } }), null);
+});
+
+await test('quotes: getQuotes lit Stooq d’abord (15 indices, source Stooq)', async () => {
+  const client = createQuotesClient({ fetchImpl: quotesFetch(), cacheTtlMs: 60 * 1000 });
+  const result = await client.getQuotes();
+  assert.equal(result.quotes.length, 15);
+  const sp500 = result.quotes.find((q) => q.id === 'sp500');
+  assert.equal(sp500.value, 7295.67);
+  assert.equal(sp500.source, 'Stooq');
+  assert.equal(sp500.symbol, '^uslc');
+  assert.equal(sp500.timestamp, '2026-11-27T00:00:00.000Z');
+  assert.equal(sp500.changePercent, 1.1);
+  assert.equal(sp500.currency, 'USD');
+  assert.ok(result.fetchedAt);
+  assert.ok(String(result.sources).includes('Stooq'));
+});
+
+await test('quotes: repli Yahoo Finance quand Stooq échoue', async () => {
+  const client = createQuotesClient({ fetchImpl: quotesFetch({ stooqOk: false }), cacheTtlMs: 60 * 1000 });
+  const result = await client.getQuotes();
+  const dow = result.quotes.find((q) => q.id === 'dow');
+  assert.equal(dow.value, 47123.45);
+  assert.equal(dow.source, 'Yahoo Finance');
+  assert.equal(dow.symbol, '^DJI');
+  assert.equal(dow.changePercent, 0.69);
+});
+
+await test('quotes: null avec raison quand les deux sources échouent', async () => {
+  const client = createQuotesClient({ fetchImpl: quotesFetch({ stooqOk: false, yahooOk: false }), cacheTtlMs: 60 * 1000 });
+  const result = await client.getQuotes();
+  assert.equal(result.quotes.length, 15);
+  for (const quote of result.quotes) {
+    assert.equal(quote.value, null);
+    assert.ok(quote.reason, 'chaque indice sans cotation doit avoir une raison');
+  }
+  const sp500 = result.quotes.find((q) => q.id === 'sp500');
+  assert.equal(sp500.reason, 'Aucune source gratuite sans clé n’a renvoyé de cotation vérifiable (Stooq puis Yahoo Finance).');
+});
+
+await test('quotes: needsQuotes détecte les demandes macro', async () => {
+  assert.equal(needsQuotes('Quelle est la cotation du S&P 500 ?'), true);
+  assert.equal(needsQuotes('le CAC 40 aujourd’hui'), true);
+  assert.equal(needsQuotes('le cours du pétrole Brent'), true);
+  assert.equal(needsQuotes('Bonjour, comment ça va ?'), false);
+  assert.equal(needsQuotes(''), false);
+});
+
+await test('quotes: formatQuotesBlock liste chaque valeur avec source et date', async () => {
+  const block = formatQuotesBlock({
+    quotes: [
+      { id: 'sp500', label: 'S&P 500', value: 7295.67, changePercent: 1.1, currency: 'USD', source: 'Stooq', timestamp: '2026-11-27T00:00:00.000Z', reason: null },
+      { id: 'dow', label: 'Dow Jones', value: null, changePercent: null, currency: 'USD', source: null, timestamp: null, reason: 'Aucune source gratuite sans clé n’a renvoyé de cotation vérifiable (Stooq puis Yahoo Finance).' },
+    ],
+  });
+  assert.ok(block.startsWith('[Cotations vérifiées en direct'));
+  assert.ok(block.includes('7295.67'));
+  assert.ok(block.includes('Stooq'));
+  assert.ok(block.includes('2026-11-27'));
+  assert.ok(block.includes('Dow Jones : null'));
+  assert.equal(formatQuotesBlock(null), '');
+});
+
+await test('quotes: GET /api/quotes renvoie les 15 indices', async () => {
+  const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer(), fetchImpl: quotesFetch() });
+  const r = await call(h, { method: 'GET', url: '/api/quotes' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.quotes.length, 15);
+  const sp500 = r.json.quotes.find((q) => q.id === 'sp500');
+  assert.equal(sp500.value, 7295.67);
+  assert.equal(sp500.source, 'Stooq');
+  assert.ok(r.json.fetchedAt);
+});
+
+await test('omega: une demande macro injecte les cotations vérifiées dans le prompt Gemini', async () => {
+  const { fetchMock, calls } = geminiMock({ 'gemini-3.8-flash': ['Le S&P 500 est à 7295.67.'] });
+  const quotes = {
+    fetchedAt: '2026-11-28T00:00:00.000Z',
+    sources: 'test',
+    quotes: [
+      { id: 'sp500', label: 'S&P 500', value: 7295.67, changePercent: 1.1, previousClose: 7216.2, currency: 'USD', unit: 'points', source: 'Stooq', symbol: '^USLC', timestamp: '2026-11-27T00:00:00.000Z', reason: null },
+    ],
+  };
+  const omega = new OmegaClient({ apiKey: FAKE_KEY, timeoutMs: 5000, fetchImpl: fetchMock, quotesFn: async () => quotes });
+  const h = createHandler({ config: baseConfig(), omega, errors: new ErrorBuffer() });
+  const r = await call(h, { method: 'POST', url: '/api/omega/ask', headers: { 'content-type': 'application/json' }, body: omegaBody('business_ultimum', 'macro', 'Quelle est la cotation du S&P 500 ?') });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.answer, 'Le S&P 500 est à 7295.67.');
+  assert.ok(String(calls[0].body).includes('7295.67'), 'le prompt Gemini doit contenir la cotation vérifiée');
+  assert.ok(String(calls[0].body).includes('Cotations vérifiées en direct'), 'le prompt Gemini doit contenir l’en-tête des cotations');
+  assert.ok(r.json.quotes, 'la réponse doit inclure les cotations');
+  assert.equal(r.json.quotes.quotes[0].value, 7295.67);
+});
+
+await test('omega: une question non macro n’appelle pas les cotations', async () => {
+  let called = 0;
+  const { fetchMock } = geminiMock({ 'gemini-3.8-flash': ['Bonjour.'] });
+  const omega = new OmegaClient({ apiKey: FAKE_KEY, timeoutMs: 5000, fetchImpl: fetchMock, quotesFn: async () => { called += 1; return null; } });
+  const h = createHandler({ config: baseConfig(), omega, errors: new ErrorBuffer() });
+  const r = await call(h, { method: 'POST', url: '/api/omega/ask', headers: { 'content-type': 'application/json' }, body: omegaBody('business_ultimum', 'brief', 'Bonjour, prépare-moi un résumé.') });
+  assert.equal(r.status, 200);
+  assert.equal(called, 0);
+  assert.equal(r.json.quotes, undefined);
+});
+
+await test('invest: connector-refused order is recorded with its reason', async () => {
     const { h } = investSetup({
       signals: { BTC: { answer: 'ACHETER — momentum.', confidence: 80 } },
       ndaxState: {
