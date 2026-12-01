@@ -19,6 +19,8 @@ const FILES = [
   'run-tests-credits.js',
   'run-tests-capabilities.js',
   'run-tests-relay.js',
+  'run-tests-paypal.js',
+  'run-tests-paypal-checkout.js',
 ];
 
 let totalPassed = 0;
