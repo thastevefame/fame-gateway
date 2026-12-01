@@ -161,9 +161,9 @@ async function main() {
     assert.equal(getProduct('business_ultimum', 'enterprise_annual').billing_period, 'annual');
   });
 
-  await test('products: Relay / OMEGA AI / WB1 = devise non confirmée (null) ; MarketPulse = USD confirmé (Steve 1er déc. 02h58)', async () => {
+  await test('products: OMEGA AI / WB1 = devise non confirmée (null) ; Relay + MarketPulse = USD confirmé (Steve 1er déc. 02h58 + 03h37)', async () => {
     assert.equal(getProduct('relay', 'solo_monthly').price, 4.99);
-    assert.equal(getProduct('relay', 'solo_monthly').currency, null);
+    assert.equal(getProduct('relay', 'solo_monthly').currency, 'USD');
     assert.equal(getProduct('relay', 'solo_annual').price, 3.99);
     assert.equal(getProduct('relay', 'team_monthly').price, 19.50);
     assert.equal(getProduct('relay', 'founder_solo').price, 74.50);
@@ -341,13 +341,38 @@ async function main() {
       (err) => err instanceof CheckoutError && err.code === 'PRODUCT_IS_SUBSCRIPTION'
     );
     await assert.rejects(
-      client.createOrder({ app: 'relay', product: 'founder_pro' }),
-      (err) => err instanceof CheckoutError && err.code === 'CURRENCY_UNCONFIRMED'
-    );
-    await assert.rejects(
       client.createOrder({ app: 'wb1', product: 'card_digital_black' }),
       (err) => err instanceof CheckoutError && err.code === 'CURRENCY_UNCONFIRMED'
     );
+  });
+
+  await test('client: createOrder Relay founder_pro -> 124.50 USD (devise USD confirmée 03h37)', async () => {
+    const fetchImpl = mockFetch([
+      tokenRoute('tok-1'),
+      {
+        match: (url, options) => url.endsWith('/v2/checkout/orders') && options.method === 'POST',
+        status: 201,
+        json: {
+          id: 'ORDER-2', status: 'CREATED',
+          links: [{ rel: 'approve', href: 'https://www.paypal.com/checkoutnow?token=ORDER-2' }],
+        },
+      },
+    ]);
+    const client = makeClient(fetchImpl);
+    const result = await client.createOrder({ app: 'relay', product: 'founder_pro' });
+    assert.equal(result.order_id, 'ORDER-2');
+    assert.equal(result.status, 'CREATED');
+    assert.equal(result.amount.currency_code, 'USD');
+    assert.equal(result.amount.value, '124.50');
+    assert.equal(result.app, 'relay');
+    assert.equal(result.product, 'founder_pro');
+    assert.equal(result.approve_url, 'https://www.paypal.com/checkoutnow?token=ORDER-2');
+    const orderCall = fetchImpl.calls[1];
+    const sent = JSON.parse(orderCall.options.body);
+    assert.equal(sent.purchase_units[0].amount.currency_code, 'USD');
+    assert.equal(sent.purchase_units[0].amount.value, '124.50');
+    assert.equal(sent.purchase_units[0].description, 'Relay Fondatrice Pro (à vie)');
+    assert.equal(sent.purchase_units[0].custom_id, 'relay:founder_pro');
   });
 
   await test('client: captureOrder -> capture_id, COMPLETED, montant, courriel du payeur', async () => {
@@ -478,7 +503,7 @@ async function main() {
       (err) => err instanceof CheckoutError && err.code === 'INVALID_PLAN'
     );
     await assert.rejects(
-      client.createSubscription({ app: 'relay', plan: 'pro_monthly' }),
+      client.createSubscription({ app: 'omega_ai', plan: 'pro_monthly' }),
       (err) => err instanceof CheckoutError && err.code === 'CURRENCY_UNCONFIRMED'
     );
     await assert.rejects(
@@ -719,7 +744,7 @@ async function main() {
     assert.equal(resUnknown.status, 400);
     assert.equal(JSON.parse(resUnknown.body).error, 'invalid_product');
     const resCurrency = await callHandler(handler, 'POST', '/api/paypal/orders', {
-      body: { app: 'relay', product: 'founder_pro' },
+      body: { app: 'wb1', product: 'card_digital_black' },
     });
     assert.equal(resCurrency.status, 400);
     assert.equal(JSON.parse(resCurrency.body).error, 'product_currency_unconfirmed');
@@ -816,7 +841,7 @@ async function main() {
       checkout: makeClient(mockFetch([tokenRoute('tok-1')]), { planIds: {} }),
     });
     const resCurrency = await callHandler(handler, 'POST', '/api/paypal/subscriptions', {
-      body: { app: 'relay', plan: 'pro_monthly' },
+      body: { app: 'omega_ai', plan: 'pro_monthly' },
     });
     assert.equal(resCurrency.status, 400);
     assert.equal(JSON.parse(resCurrency.body).error, 'product_currency_unconfirmed');
