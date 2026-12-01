@@ -1,0 +1,14 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Runtime state (auto-mode persistence, local caches)
+state/
+
+# Dependencies
+node_modules/
+
+# OS / editor
+.DS_Store
+*.log

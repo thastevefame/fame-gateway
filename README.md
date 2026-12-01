@@ -46,6 +46,13 @@ curl http://localhost:3000/api/health
 | `NDAX_LOCAL_URL` | non | `http://127.0.0.1:3002` | URL du connecteur NDAX papier local (écran Acheter/Vendre de MarketPulse) |
 | `NDAX_BASE_URL` | non | — (utilise `NDAX_LOCAL_URL`) | URL publique du connecteur NDAX en production, ex. `https://ndax-connector.fly.dev` — **prime sur `NDAX_LOCAL_URL` quand elle est définie** |
 | `NDAX_TIMEOUT_MS` | non | `10000` | Timeout (ms) du fetch amont du proxy NDAX ; dépassement → `504 ndax_timeout` (journalisé) |
+| `PAYPAL_CLIENT_ID` | oui (WB1) | — | Client ID de l'app PayPal Developer « WB1 » (Live) — **secret Fly, jamais dans le code**. Sans lui, `/api/wb1/paypal-balance` renvoie `503 paypal_credentials_missing` (mode manuel). |
+| `PAYPAL_CLIENT_SECRET` | oui (WB1) | — | Secret de l'app PayPal Developer « WB1 » (Live) — **secret Fly, jamais dans le code, jamais logué**. |
+| `PAYPAL_ENV` | non | `live` | `live` (api-m.paypal.com) ou `sandbox` (api-m.sandbox.paypal.com). |
+| `PAYPAL_TIMEOUT_MS` | non | `10000` | Timeout (ms) des appels PayPal (token + soldes) ; dépassement → `502 paypal_unavailable`. |
+| `PAYPAL_BALANCE_CACHE_MS` | non | `900000` (15 min) | Cache serveur du solde lu (PayPal rafraîchit ses soldes jusqu'à 3 h — un cache plus long ne sert à rien). |
+| `PAYPAL_PLAN_<APP>_<PLAN>` | oui (1 par abonnement vendu) | — | Identifiant du plan de facturation PayPal de l'abonnement, ex. `PAYPAL_PLAN_BUSINESS_ULTIMUM_EXECUTIVE_MONTHLY` — **secret Fly, jamais dans le code**. Sans lui, la création de l'abonnement renvoie `400 plan_not_configured`. |
+| `PAYPAL_WEBHOOK_ID` | oui (webhook) | — | ID du webhook PayPal (URL `https://fame-gateway.fly.dev/api/webhooks/paypal`) — **secret Fly**. Sans lui, `POST /api/webhooks/paypal` renvoie `503 webhook_not_configured` (jamais accepté à l'aveugle). |
 | `META_VERIFY_TOKEN` | oui (webhook) | — | Jeton de vérification choisi pour le webhook Meta |
 | `META_APP_SECRET` | oui (webhook) | — | Secret de l'app Meta Entreprise (signature HMAC SHA-256) |
 | `GEMINI_API_KEY` | oui (OMEGA AI) | — | Clé API Gemini (Google AI Studio, gratuite) — **serveur uniquement, jamais dans le frontend, jamais loguée**. Sans elle, `/api/omega/ask` renvoie `503 omega_unavailable` et les apps affichent leur mode simulé. |
@@ -68,16 +75,44 @@ curl http://localhost:3000/api/health
 
 **Durcissement (27 nov. 2026) :** toutes les réponses JSON portent `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` ; chaque IP est limitée à 120 requêtes/min (`429 rate_limited` + `Retry-After`) ; les proxys Alpaca et NDAX mettent en cache les GET 2xx pendant 5 s (clé méthode + chemin + requête, jamais les erreurs ni POST/DELETE).
 
-### `GET /api/quotes`
+### `GET /api/wb1/paypal-balance` — solde PayPal réel de WB1 (lecture seule)
 
-Cotations en direct des 15 indices macro de Business Ultimum (S&P 500, NASDAQ Composite, Dow Jones, Euro Stoxx 50, CAC 40, DAX, FTSE 100, Nikkei 225, Shanghai Composite, EUR/USD, USD/JPY, GBP/USD, or, Brent, WTI). Chaque indice renvoie sa valeur, sa source et son horodatage ; sans cotation vérifiable, la valeur reste `null` avec sa raison — jamais un cours inventé.
-
-Sources gratuites, sans clé : Stooq (CSV quotidien) d'abord, puis Yahoo Finance (chart v8). OMEGA injecte ces cotations vérifiées dans ses réponses aux demandes macro (`POST /api/omega/ask`).
+Lit le solde disponible du compte PayPal de Steve (PayPal.me/thastevefame, seul compte de stockage de WB1) via l'API PayPal Reporting (`GET /v1/reporting/balances`, devise CAD). L'app WB1 l'appelle pour corriger son solde réel affiché (auto-correction des soldes) : à l'ouverture, toutes les 60 min, et sur demande dans le chat (« corrige les soldes », « vérifie le solde »).
 
 ```bash
-curl http://localhost:3000/api/quotes
-# {"fetchedAt": "...", "quotes": [{"id": "sp500", "label": "S&P 500", "value": 7295.67, "source": "Stooq", "symbol": "^USLC", "timestamp": "2026-11-27T00:00:00.000Z", "reason": null}]}
+curl https://fame-gateway.fly.dev/api/wb1/paypal-balance
+# {"balance_cad":2.30,"available_cad":2.30,"withheld_cad":0,"currency":"CAD","as_of_time":"2026-11-30T22:47:00Z","last_refresh_time":"2026-11-30T22:47:00Z","source":"PayPal Reporting API","fetched_at":"...","mode":"auto","cached":false}
 ```
+
+`balance_cad` = solde disponible (net, après frais PayPal). `as_of_time` est l'horodatage PayPal du solde — jamais présenté comme instantané (PayPal met jusqu'à 3 h à rafraîchir ses soldes). Sans identifiants PayPal Developer configurés : `503 {"error":"paypal_credentials_missing","mode":"manual","message":"..."}` — l'app reste en mode manuel (le président déclare le solde). Identifiants invalides : `502 paypal_auth_failed`. Scope manquant dans l'app Developer : `502 paypal_forbidden`. PayPal injoignable : `502 paypal_unavailable`. Jamais un solde inventé, jamais un solde périmé présenté comme frais.
+
+**Lecture seule, par construction :** aucun mouvement d'argent n'est possible par cet endpoint (ni paiement, ni retrait, ni Payouts — les Payouts exigent une approbation PayPal et ne sont pas branchés). Détail : `src/paypal.js`, `test/run-tests-paypal.js`, doc connecteur `~/workspace/custom-connectors/custom.paypal/CONNECTOR.md`.
+
+### Boîte PayPal (6 apps) — `POST /api/paypal/*` + `POST /api/webhooks/paypal`
+
+La boîte de paiement PayPal des 6 apps Fame Software (spec `~/workspace/relais/paypal-box-6-apps-spec-2026-11-30.md`, §5) : abonnements, licences à vie, accès fondateur, cartes WB1 annuelles — **toutes les méthodes de paiement possibles via PayPal** (solde PayPal, compte bancaire lié, Visa/Mastercard/Amex, carte invitée pour les achats uniques, Pay in 4 / Pay Monthly si PayPal les propose). Le SDK JavaScript v6 côté app n'affiche que ce que PayPal propose — la boîte ne filtre rien, ne promet rien.
+
+| Endpoint | Usage |
+|---|---|
+| `POST /api/paypal/client-token` | Jeton navigateur SDK v6 (15 min, fait pour le navigateur — ce n'est pas un secret marchand) |
+| `POST /api/paypal/orders` | Créer une commande (achat unique) : `{ "app", "product" }` — **jamais un montant du navigateur** |
+| `POST /api/paypal/orders/{id}/capture` | Capturer une commande approuvée (une seule fois) |
+| `POST /api/paypal/subscriptions` | Créer un abonnement : `{ "app", "plan" }` — **compte PayPal obligatoire** (le paiement invité n'existe pas pour les abonnements, règle PayPal) |
+| `GET /api/paypal/subscriptions/{id}` | Statut d'un abonnement (`ACTIVE`, `APPROVAL_PENDING`, `SUSPENDED`, `CANCELLED`, `EXPIRED`) |
+| `POST /api/paypal/subscriptions/{id}/cancel` | Annuler un abonnement (`{ "reason" }`, optionnel, max 127 caractères) |
+| `POST /api/webhooks/paypal` | Webhook PayPal (signature vérifiée avec `PAYPAL_WEBHOOK_ID`) : `CHECKOUT.ORDER.APPROVED`, `PAYMENT.CAPTURE.COMPLETED`, `BILLING.SUBSCRIPTION.ACTIVATED` / `.CANCELLED` / `.PAYMENT.FAILED` |
+
+```bash
+# Achat unique : Bunkers OS, licence à vie, 500 $ US
+curl -X POST http://localhost:3000/api/paypal/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"app":"bunkers_os","product":"lifetime"}'
+# {"order_id":"...","status":"CREATED","amount":{"currency_code":"USD","value":"500.00"},"app":"bunkers_os","product":"lifetime","approve_url":"..."}
+curl -X POST http://localhost:3000/api/paypal/orders/ORDER-1/capture
+# {"order_id":"ORDER-1","capture_id":"...","status":"COMPLETED","amount":{"currency_code":"USD","value":"500.00"},"payer_email":"..."}
+```
+
+**Règles :** les prix et devises viennent uniquement de la table serveur `src/paypal-products.js` (prix gelés, spec §3) — un montant envoyé par le navigateur est rejeté (`400 amount_not_accepted`). **Devise non confirmée = refus** : Relay, MarketPulse, OMEGA AI et WB1 renvoient `400 product_currency_unconfirmed` tant que Steve n'a pas confirmé leur devise (BU et Bunkers OS : USD confirmé). Abonnement sans `PAYPAL_PLAN_*` configuré : `400 plan_not_configured`. Double capture : `409 paypal_already_captured` (avec l'id de capture d'origine si PayPal le renvoie). Commande / abonnement introuvable : `404 paypal_order_not_found` / `paypal_subscription_not_found`. Webhook sans `PAYPAL_WEBHOOK_ID` : `503 webhook_not_configured` ; signature invalide : `400 invalid_webhook_signature`. Sans identifiants PayPal Developer : `503 paypal_credentials_missing` (mode manuel — la boîte passe en démo). Identifiants invalides : `502 paypal_auth_failed`. **Aucun Payout, aucun remboursement automatique, aucun vaulting** (spec §5.7). Le webhook journalise et réconcilie en mémoire seulement — pas de base de données des droits (l'activation du plan reste locale dans l'app + vérification manuelle). Détail : `src/paypal-checkout.js`, `src/paypal-products.js`, `test/run-tests-paypal-checkout.js`.
 
 ### `POST /api/session/role` — résolution du rôle
 
@@ -242,10 +277,12 @@ curl -X POST http://localhost:3000/api/omega/ask \
   `business_ultimum` (briefs de décision A/B/C). `task` et `input` non vides,
   sinon `400 invalid_omega_request`.
 - **Cascade de modèles** : `gemini-3.8-flash`, puis `gemini-3.5-flash-lite`
-  sur 429 **et sur 503 et sur timeout** (surcharge Gemini — la panne du 28 nov. 2026 : 503
-  « high demand » + timeouts ; un seul repli ; un premier modèle bloqué bascule vers Lite au lieu d'échouer) ; si les deux sont en quota →
-  `502 omega_rate_limited`, si les deux sont en surcharge →
-`502 omega_overloaded`, si les deux dépassent le délai → `504 omega_timeout`.
+  sur 429, **sur 503** (surcharge Gemini — la panne du 28 nov. 2026 : 503
+  « high demand » + timeouts) **et sur timeout** (un premier modèle qui ne
+  répond pas bascule sur Lite au lieu d'échouer ; un seul repli) ; si les
+  deux sont en quota → `502 omega_rate_limited`, si les deux sont en
+  surcharge → `502 omega_overloaded`, si les deux dépassent le délai →
+  `504 omega_timeout`.
   Modèles mis à jour le 28 nov. 2026 : Google a retiré `gemini-2.5-flash` aux
   nouveaux utilisateurs (404 « no longer available to new users ») et
   recommande `gemini-3.8-flash` ; `gemini-3.5-flash-lite` est le modèle lite
@@ -263,8 +300,9 @@ curl -X POST http://localhost:3000/api/omega/ask \
   « aucune information de mise à jour ») : elles ne font jamais appel au
   modèle et n'ont pas besoin de la clé, donc elles fonctionnent même sans
   clé ou pendant une panne Gemini. La vérification de la clé a lieu après
-  ces branches, jamais avant. Timeout par appel : 15 s ; si les deux modèles dépassent le délai →
-`504 omega_timeout`. La route passe par le rate limit (120/min) et les
+  ces branches, jamais avant. Timeout par appel : 15 s par modèle (repli sur
+  timeout inclus, pire cas 2 x 15 s = 30 s) ; si les deux modèles dépassent
+  le délai → `504 omega_timeout`. La route passe par le rate limit (120/min) et les
   headers de sécurité existants. La clé n'est envoyée que dans le header
   `x-goog-api-key`, jamais dans l'URL, jamais dans les logs, jamais dans une réponse.
 - **Erreur amont** : si Gemini répond autre chose que 200/429, la route
