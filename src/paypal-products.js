@@ -87,14 +87,14 @@ const PRODUCTS = [
   // --- Bunkers OS (USD confirmé) ---
   { app: 'bunkers_os', product: 'lifetime', name: 'Bunkers OS — Licence à vie', type: 'one_time', price: 500, currency: 'USD' },
 
-  // --- WB1 (devise À CONFIRMER ; USD selon le résumé du 29 nov., jamais affirmé) ---
-  { app: 'wb1', product: 'personnel_monthly', name: 'WB1 Personnel', type: 'subscription', price: 4.99, currency: null, billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_WB1_PERSONNEL_MONTHLY' },
-  { app: 'wb1', product: 'entreprise_monthly', name: 'WB1 Entreprise', type: 'subscription', price: 19.99, currency: null, billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_WB1_ENTREPRISE_MONTHLY' },
-  { app: 'wb1', product: 'premium_monthly', name: 'WB1 Premium', type: 'subscription', price: 24.99, currency: null, billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_WB1_PREMIUM_MONTHLY' },
-  { app: 'wb1', product: 'card_virtual_passport', name: 'WB1 Carte Virtual Passport (annuelle)', type: 'one_time', price: 9.99, currency: null },
-  { app: 'wb1', product: 'card_blue_proconnect', name: 'WB1 Carte Blue ProConnect (annuelle)', type: 'one_time', price: 49.99, currency: null },
-  { app: 'wb1', product: 'card_quantum_green', name: 'WB1 Carte Quantum Green (annuelle)', type: 'one_time', price: 99.99, currency: null },
-  { app: 'wb1', product: 'card_digital_black', name: 'WB1 Carte Digital Black métal (annuelle)', type: 'one_time', price: 199.99, currency: null },
+  // --- WB1 (devise : USD — plans PayPal créés en USD le 1er déc. 2026, grille WB1 en USD) ---
+  { app: 'wb1', product: 'personnel_monthly', name: 'WB1 Personnel', type: 'subscription', price: 4.99, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_WB1_PERSONNEL_MONTHLY' },
+  { app: 'wb1', product: 'entreprise_monthly', name: 'WB1 Entreprise', type: 'subscription', price: 19.99, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_WB1_ENTREPRISE_MONTHLY' },
+  { app: 'wb1', product: 'premium_monthly', name: 'WB1 Premium', type: 'subscription', price: 24.99, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_WB1_PREMIUM_MONTHLY' },
+  { app: 'wb1', product: 'card_virtual_passport', name: 'WB1 Carte Virtual Passport (annuelle)', type: 'one_time', price: 9.99, currency: 'USD' },
+  { app: 'wb1', product: 'card_blue_proconnect', name: 'WB1 Carte Blue ProConnect (annuelle)', type: 'one_time', price: 49.99, currency: 'USD' },
+  { app: 'wb1', product: 'card_quantum_green', name: 'WB1 Carte Quantum Green (annuelle)', type: 'one_time', price: 99.99, currency: 'USD' },
+  { app: 'wb1', product: 'card_digital_black', name: 'WB1 Carte Digital Black métal (annuelle)', type: 'one_time', price: 199.99, currency: 'USD' },
 ];
 
 function getProduct(app, product) {
