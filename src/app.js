@@ -55,7 +55,8 @@
  *  GET  /api/debug/errors      — last 50 errors (in-memory ring buffer, no secrets)
  *
  * CORS: toutes les routes /api/* renvoient Access-Control-Allow-Origin: *
- * (le gateway n'utilise ni cookies ni en-têtes d'authentification) et le
+ * (le gateway n'utilise ni cookies ; les boîtes PayPal du navigateur
+ * envoient un en-tête Authorization Bearer, autorisé en CORS) et le
  * preflight OPTIONS est répondu 204 — les apps Figma (*.figma.site) et le
  * portail GitHub Pages appellent /api/omega/ask depuis le navigateur.
  *
@@ -98,13 +99,18 @@ function setSecurityHeaders(res) {
 }
 
 // --- CORS (every /api/* response) ---
-// The gateway uses no cookies and no auth headers, so `*` is acceptable
-// and the simplest. Applied to all /api/* responses (including errors and
-// proxied responses) so a browser client can always read the body.
+// The gateway uses no cookies, so `*` is acceptable and the simplest.
+// The PayPal boxes in the browser send an Authorization Bearer header,
+// so it must be listed in Access-Control-Allow-Headers or the browser
+// blocks the preflight (Failed to fetch) — seen live 2026-12-01 on the
+// BU subscription flow. The gateway itself does not require the header
+// (createSubscription validates the body only); it is accepted, not checked.
+// Applied to all /api/* responses (including errors and proxied
+// responses) so a browser client can always read the body.
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'Content-Type',
+  'access-control-allow-headers': 'Content-Type, Authorization',
 };
 
 function setCorsHeaders(res) {
