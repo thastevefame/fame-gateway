@@ -161,7 +161,7 @@ async function main() {
     assert.equal(getProduct('business_ultimum', 'enterprise_annual').billing_period, 'annual');
   });
 
-  await test('products: OMEGA AI / WB1 = devise non confirmée (null) ; Relay + MarketPulse = USD confirmé (Steve 1er déc. 02h58 + 03h37)', async () => {
+  await test('products: OMEGA AI = devise non confirmée (null) ; Relay + MarketPulse + WB1 = USD confirmé (Steve 1er déc.)', async () => {
     assert.equal(getProduct('relay', 'solo_monthly').price, 4.99);
     assert.equal(getProduct('relay', 'solo_monthly').currency, 'USD');
     assert.equal(getProduct('relay', 'solo_annual').price, 3.99);
@@ -178,15 +178,22 @@ async function main() {
     assert.equal(getProduct('omega_ai', 'pro_monthly').price, 1.99);
     assert.equal(getProduct('omega_ai', 'pro_monthly').currency, null);
     assert.equal(getProduct('wb1', 'personnel_monthly').price, 4.99);
+    assert.equal(getProduct('wb1', 'personnel_monthly').currency, 'USD');
     assert.equal(getProduct('wb1', 'entreprise_monthly').price, 19.99);
+    assert.equal(getProduct('wb1', 'entreprise_monthly').currency, 'USD');
     assert.equal(getProduct('wb1', 'premium_monthly').price, 24.99);
+    assert.equal(getProduct('wb1', 'premium_monthly').currency, 'USD');
   });
 
-  await test('products: cartes WB1 annuelles 9.99 / 49.99 / 99.99 / 199.99, achat unique', async () => {
+  await test('products: cartes WB1 annuelles 9.99 / 49.99 / 99.99 / 199.99, achat unique, USD', async () => {
     assert.equal(getProduct('wb1', 'card_virtual_passport').price, 9.99);
+    assert.equal(getProduct('wb1', 'card_virtual_passport').currency, 'USD');
     assert.equal(getProduct('wb1', 'card_blue_proconnect').price, 49.99);
+    assert.equal(getProduct('wb1', 'card_blue_proconnect').currency, 'USD');
     assert.equal(getProduct('wb1', 'card_quantum_green').price, 99.99);
+    assert.equal(getProduct('wb1', 'card_quantum_green').currency, 'USD');
     assert.equal(getProduct('wb1', 'card_digital_black').price, 199.99);
+    assert.equal(getProduct('wb1', 'card_digital_black').currency, 'USD');
     assert.equal(getProduct('wb1', 'card_digital_black').type, 'one_time');
     // Carte Unified Digital (0 $/an) : gratuite, pas dans la table.
     assert.equal(getProduct('wb1', 'card_unified_digital'), null);
@@ -330,7 +337,10 @@ async function main() {
     assert.equal(sent.purchase_units[0].custom_id, 'bunkers_os:lifetime');
   });
 
-  await test('client: createOrder refuse produit inconnu / abonnement / devise non confirmée', async () => {
+  // Garde devise des commandes : plus aucun produit one_time à devise non confirmée
+  // depuis que WB1 est passé en USD (1er déc.) — le garde reste couvert par le test
+  // route abonnements avec OMEGA AI (devise non confirmée).
+  await test('client: createOrder refuse produit inconnu / abonnement', async () => {
     const client = makeClient(mockFetch([tokenRoute('tok-1')]));
     await assert.rejects(
       client.createOrder({ app: 'bunkers_os', product: 'nope' }),
@@ -339,10 +349,6 @@ async function main() {
     await assert.rejects(
       client.createOrder({ app: 'business_ultimum', product: 'executive_monthly' }),
       (err) => err instanceof CheckoutError && err.code === 'PRODUCT_IS_SUBSCRIPTION'
-    );
-    await assert.rejects(
-      client.createOrder({ app: 'wb1', product: 'card_digital_black' }),
-      (err) => err instanceof CheckoutError && err.code === 'CURRENCY_UNCONFIRMED'
     );
   });
 
@@ -733,7 +739,7 @@ async function main() {
     }
   });
 
-  await test('route: orders produit inconnu -> 400 invalid_product ; devise non confirmée -> 400', async () => {
+  await test('route: orders produit inconnu -> 400 invalid_product ; abonnement -> 400', async () => {
     const handler = createHandler({
       config: loadConfig({}),
       checkout: makeClient(mockFetch([tokenRoute('tok-1')])),
@@ -743,11 +749,6 @@ async function main() {
     });
     assert.equal(resUnknown.status, 400);
     assert.equal(JSON.parse(resUnknown.body).error, 'invalid_product');
-    const resCurrency = await callHandler(handler, 'POST', '/api/paypal/orders', {
-      body: { app: 'wb1', product: 'card_digital_black' },
-    });
-    assert.equal(resCurrency.status, 400);
-    assert.equal(JSON.parse(resCurrency.body).error, 'product_currency_unconfirmed');
     const resSub = await callHandler(handler, 'POST', '/api/paypal/orders', {
       body: { app: 'business_ultimum', product: 'executive_monthly' },
     });
