@@ -54,6 +54,35 @@ function loadConfig(env = process.env) {
   // hardcoded. Empty = provider skipped (Gemini only, no change).
   const groqApiKey = env.GROQ_API_KEY || '';
   const openRouterApiKey = env.OPENROUTER_API_KEY || '';
+  // PayPal (WB1, seul compte de stockage) — lecture SEULE du solde via
+  // l'API Reporting (GET /v1/reporting/balances, CAD). Client ID +
+  // Secret = secrets Fly (PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET),
+  // jamais dans le code. Vides = mode manuel : le gateway répond
+  // « identifiants absents, mode manuel » et l'app reste en mode manuel
+  // (le président déclare le solde, Rio l'enregistre). PAYPAL_ENV :
+  // 'live' (défaut) ou 'sandbox'. Aucun déplacement d'argent n'est
+  // possible par ce module (pas de Payouts, pas de paiement).
+  const paypalClientId = env.PAYPAL_CLIENT_ID || '';
+  const paypalClientSecret = env.PAYPAL_CLIENT_SECRET || '';
+  const paypalEnvRaw = String(env.PAYPAL_ENV || 'live').trim().toLowerCase();
+  const paypalEnv = paypalEnvRaw === 'sandbox' ? 'sandbox' : 'live';
+  const paypalTimeoutRaw = Number.parseInt(env.PAYPAL_TIMEOUT_MS || '10000', 10);
+  const paypalTimeoutMs = Number.isFinite(paypalTimeoutRaw) && paypalTimeoutRaw > 0 ? paypalTimeoutRaw : 10000;
+  const paypalCacheRaw = Number.parseInt(env.PAYPAL_BALANCE_CACHE_MS || String(15 * 60 * 1000), 10);
+  const paypalBalanceCacheMs = Number.isFinite(paypalCacheRaw) && paypalCacheRaw > 0 ? paypalCacheRaw : 15 * 60 * 1000;
+  // Boîte PayPal (6 apps) — spec paypal-box-6-apps-spec-2026-11-30.md
+  // §6.3 : un identifiant de plan de facturation PayPal par abonnement
+  // (PAYPAL_PLAN_<APP>_<PLAN>, secrets Fly, jamais dans le code) et
+  // l'ID du webhook PayPal (PAYPAL_WEBHOOK_ID). Vides = abonnements /
+  // webhook refusés proprement (400 plan_not_configured, 503
+  // webhook_not_configured), jamais acceptés à l'aveugle.
+  const paypalWebhookId = env.PAYPAL_WEBHOOK_ID || '';
+  const paypalPlanIds = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (key.startsWith('PAYPAL_PLAN_') && typeof value === 'string' && value) {
+      paypalPlanIds[key] = value;
+    }
+  }
   return {
     port: Number.isFinite(port) && port > 0 ? port : 3000,
     ownerEmails: parseOwnerEmails(env.OWNER_EMAILS),
@@ -68,6 +97,13 @@ function loadConfig(env = process.env) {
     voiceTimeoutMs,
     groqApiKey,
     openRouterApiKey,
+    paypalClientId,
+    paypalClientSecret,
+    paypalEnv,
+    paypalTimeoutMs,
+    paypalBalanceCacheMs,
+    paypalWebhookId,
+    paypalPlanIds,
     metaVerifyToken: env.META_VERIFY_TOKEN || '',
     metaAppSecret: env.META_APP_SECRET || '',
   };

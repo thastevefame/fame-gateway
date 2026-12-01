@@ -137,6 +137,7 @@ const KNOWLEDGE = [
       'Instagram à vérifier par Steve dans l’app : lien IG→Page et « Autoriser l’accès ' +
       'aux messages » (IG → Messages → Outils connectés).',
   },
+
   // ---- X (Grok — NON VÉRIFIÉ, à confirmer sur docs.x.com) ----
   {
     id: 'x-offer',
@@ -214,6 +215,7 @@ const KNOWLEDGE = [
       'Connecteur X DM déjà écrit et testé hors ligne (26 nov., 76/76 tests) — restent ' +
       'l’app développeur X + clés + webhook, pas le connecteur à écrire.',
   },
+
   // ---- Relay / gateway (état vérifié) ----
   {
     id: 'gateway-state',

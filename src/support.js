@@ -162,14 +162,14 @@ class SupportResponder {
     return (
       'Tu es l\u2019assistant support de Fame Software. Réponds à ce message client ' +
       'en français, ou en anglais si le message est en anglais. Réponse courte et ' +
-      'professionnelle, signée « L\u2019équipe Fame Software ».' + '\n\n' +
-      'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre) :' + '\n' +
+      'professionnelle, signée « L\u2019équipe Fame Software ».\n\n' +
+      'FAITS CONNUS (utilise uniquement ceux-ci, n\u2019invente aucun chiffre) :\n' +
       SUPPORT_FACTS +
       '\n\nDe : ' +
       from +
       '\nSujet : ' +
       subject +
-      '\nMessage :' + '\n' +
+      '\nMessage :\n' +
       body +
       (kb ? '\n\n' + kb : '')
     );

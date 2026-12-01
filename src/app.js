@@ -6,6 +6,21 @@
  * Routes:
  *  GET  /api/health            — service health (paperOnly: true)
  *  GET  /api/quotes            — live quotes, 15 indices (Stooq/Yahoo, no key)
+ *  GET  /api/wb1/paypal-balance — solde PayPal réel de WB1 (CAD, lecture
+ *                               seule, API Reporting ; sans identifiants
+ *                               PayPal -> 503 mode manuel, jamais un
+ *                               solde inventé)
+ *  POST /api/paypal/client-token — jeton navigateur SDK v6 (15 min)
+ *  POST /api/paypal/orders      — créer une commande (achat unique, prix
+ *                               serveur uniquement, jamais un montant du
+ *                               navigateur)
+ *  POST /api/paypal/orders/{id}/capture — capturer une commande approuvée
+ *  POST /api/paypal/subscriptions — créer un abonnement (compte PayPal
+ *                               requis, jamais d'invité)
+ *  GET  /api/paypal/subscriptions/{id} — statut d'un abonnement
+ *  POST /api/paypal/subscriptions/{id}/cancel — annuler un abonnement
+ *  POST /api/webhooks/paypal    — webhook PayPal (signature vérifiée,
+ *                               PAYPAL_WEBHOOK_ID ; sans lui -> 503)
  *  POST /api/session/role      — {email, assignedRole} -> {role, lifetimeFree, paywall}
  *  /api/alpaca/*               — proxy to the local Alpaca PAPER connector (paper only)
  *  /api/ndax/*                 — proxy to the NDAX connector (paper only;
@@ -63,6 +78,8 @@ const { quote: quoteCredits, tiers: creditTiers, PRICES: CREDIT_PRICES, CreditsE
 const { getCapabilities } = require('./capabilities');
 const { RelayRouter } = require('./relay');
 const { createQuotesClient } = require('./quotes');
+const { createPaypalClient, PayPalError } = require('./paypal');
+const { createPaypalCheckoutClient, CheckoutError } = require('./paypal-checkout');
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
@@ -196,12 +213,49 @@ function signaturesMatch(expected, actual) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function createHandler({ config, fetchImpl, errors, omega, support, invest, imagegen, voice, songs, evaluator, relay } = {}) {
+/** decodeURIComponent qui ne lève jamais (segment d'URL invalide -> ''). */
+function decodeURIComponentSafe(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return '';
+  }
+}
+
+function createHandler({ config, fetchImpl, errors, omega, support, invest, imagegen, voice, songs, evaluator, relay, paypal, checkout } = {}) {
   const fetchFn = fetchImpl || globalThis.fetch;
   const quotesClient = createQuotesClient({ fetchImpl: fetchFn });
+  // PayPal (WB1, seul compte de stockage) — lecture seule du solde,
+  // secrets Fly uniquement (config.paypalClientId/Secret). Sans eux, le
+  // client répond CREDENTIALS_MISSING et la route renvoie 503 mode
+  // manuel : l'app WB1 reste en mode manuel, rien ne casse.
+  const paypalClient =
+    paypal ||
+    createPaypalClient({
+      clientId: config.paypalClientId || '',
+      clientSecret: config.paypalClientSecret || '',
+      env: config.paypalEnv || 'live',
+      timeoutMs: config.paypalTimeoutMs || 10000,
+      cacheTtlMs: config.paypalBalanceCacheMs || 15 * 60 * 1000,
+      fetchImpl: fetchFn,
+    });
   const errorBuffer = errors || new ErrorBuffer();
   const rateLimiter = createRateLimiter();
   const proxyCache = createProxyCache();
+  // Boîte PayPal (6 apps) — encaissement : mêmes secrets Fly que la
+  // lecture du solde (un seul jeu de secrets sert la lecture ET la
+  // boîte). Sans eux, les routes renvoient 503 mode manuel : la boîte
+  // passe en démo, rien ne casse.
+  const paypalCheckout =
+    checkout ||
+    createPaypalCheckoutClient({
+      paypalClient,
+      fetchImpl: fetchFn,
+      env: config.paypalEnv || 'live',
+      timeoutMs: config.paypalTimeoutMs || 10000,
+      planIds: config.paypalPlanIds || {},
+      webhookId: config.paypalWebhookId || '',
+    });
   // OMEGA AI client — built from config unless a pre-built client is
   // injected (tests). The Gemini key never leaves this process: it is
   // sent only in the x-goog-api-key header, never in a URL or a log.
@@ -787,6 +841,214 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
     return sendJson(res, 200, { killSwitch });
   }
 
+  async function handlePaypalBalance(req, res) {
+    const started = Date.now();
+    try {
+      const result = await paypalClient.getBalance();
+      // Journal : métadonnées seulement — jamais le montant, jamais un
+      // identifiant de compte, jamais un secret.
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'paypal_balance',
+          mode: result.mode,
+          cached: result.cached,
+          latencyMs: Date.now() - started,
+        })
+      );
+      return sendJson(res, 200, result);
+    } catch (err) {
+      if (err && err instanceof PayPalError) {
+        if (err.code === 'CREDENTIALS_MISSING') {
+          // Sans identifiants PayPal Developer : mode manuel, explicite.
+          // L'app WB1 demande alors le solde au président au lieu de
+          // lire PayPal — jamais un solde inventé, jamais un solde
+          // périmé présenté comme frais.
+          return fail(res, req, 503, 'paypal_credentials_missing', {}, {
+            mode: 'manual',
+            message:
+              'Identifiants PayPal Developer absents — mode manuel : le solde réel est déclaré par le président.',
+          });
+        }
+        if (err.code === 'AUTH_FAILED') {
+          return fail(res, req, 502, 'paypal_auth_failed', {}, { mode: 'auto' });
+        }
+        if (err.code === 'FORBIDDEN') {
+          return fail(res, req, 502, 'paypal_forbidden', {}, { mode: 'auto' });
+        }
+        return fail(res, req, 502, 'paypal_unavailable', {}, { mode: 'auto' });
+      }
+      throw err;
+    }
+  }
+
+  // --- Boîte PayPal (6 apps) — erreurs -> HTTP (spec §5.1) ------------
+  // Erreurs amont PayPal (communes au solde et à la boîte).
+  function paypalErrorToHttp(err) {
+    if (err.code === 'CREDENTIALS_MISSING') {
+      return { status: 503, error: 'paypal_credentials_missing', extra: { mode: 'manual' } };
+    }
+    if (err.code === 'AUTH_FAILED') return { status: 502, error: 'paypal_auth_failed', extra: {} };
+    if (err.code === 'FORBIDDEN') return { status: 502, error: 'paypal_forbidden', extra: {} };
+    return { status: 502, error: 'paypal_unavailable', extra: {} };
+  }
+
+  // Erreurs métier de la boîte (CheckoutError.code -> [statut, error]).
+  const CHECKOUT_HTTP = {
+    INVALID_PRODUCT: [400, 'invalid_product'],
+    PRODUCT_IS_SUBSCRIPTION: [400, 'product_is_subscription'],
+    PRODUCT_IS_ONE_TIME: [400, 'product_is_one_time'],
+    INVALID_PLAN: [400, 'invalid_plan'],
+    CURRENCY_UNCONFIRMED: [400, 'product_currency_unconfirmed'],
+    AMOUNT_NOT_ACCEPTED: [400, 'amount_not_accepted'],
+    PRODUCT_NOT_PAYABLE: [400, 'product_not_payable'],
+    PLAN_NOT_CONFIGURED: [400, 'plan_not_configured'],
+    ORDER_NOT_FOUND: [404, 'paypal_order_not_found'],
+    ORDER_NOT_APPROVED: [400, 'order_not_approved'],
+    ALREADY_CAPTURED: [409, 'paypal_already_captured'],
+    SUBSCRIPTION_NOT_FOUND: [404, 'paypal_subscription_not_found'],
+    SUBSCRIPTION_NOT_ACTIVE: [409, 'paypal_subscription_not_active'],
+    WEBHOOK_NOT_CONFIGURED: [503, 'webhook_not_configured'],
+    INVALID_WEBHOOK_SIGNATURE: [400, 'invalid_webhook_signature'],
+    INVALID_REQUEST: [400, 'invalid_checkout_request'],
+  };
+
+  function failPaypalCheckout(res, req, err) {
+    if (err && err instanceof PayPalError) {
+      const mapped = paypalErrorToHttp(err);
+      return fail(res, req, mapped.status, mapped.error, {}, mapped.extra);
+    }
+    if (err && err instanceof CheckoutError) {
+      const mapped = CHECKOUT_HTTP[err.code];
+      if (mapped) {
+        const extra = {};
+        // Double capture : l'id de capture d'origine est renvoyé si
+        // PayPal l'a fourni (spec §5.4).
+        if (err.code === 'ALREADY_CAPTURED' && typeof err.capture_id === 'string' && err.capture_id) {
+          extra.capture_id = err.capture_id;
+        }
+        return fail(res, req, mapped[0], mapped[1], {}, extra);
+      }
+    }
+    throw err;
+  }
+
+  async function handlePaypalClientToken(req, res) {
+    try {
+      const result = await paypalCheckout.getClientToken();
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+  }
+
+  // Le montant ne vient jamais du navigateur (spec §5.2) : tout champ
+  // de montant dans le corps est rejeté (400 amount_not_accepted).
+  function clientAmountPresent(body) {
+    return body.amount !== undefined || body.price !== undefined || body.value !== undefined;
+  }
+
+  async function handlePaypalCreateOrder(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    if (clientAmountPresent(body)) {
+      return fail(res, req, 400, 'amount_not_accepted');
+    }
+    try {
+      const result = await paypalCheckout.createOrder({ app: body.app, product: body.product });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+  }
+
+  async function handlePaypalCaptureOrder(req, res, orderId) {
+    try {
+      const result = await paypalCheckout.captureOrder(orderId);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+  }
+
+  async function handlePaypalCreateSubscription(req, res) {
+    const raw = await readRawBody(req);
+    const body = safeJsonParse(raw);
+    if (!body || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    if (clientAmountPresent(body)) {
+      return fail(res, req, 400, 'amount_not_accepted');
+    }
+    try {
+      const result = await paypalCheckout.createSubscription({ app: body.app, plan: body.plan });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+  }
+
+  async function handlePaypalGetSubscription(req, res, subscriptionId) {
+    try {
+      const result = await paypalCheckout.getSubscription(subscriptionId);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+  }
+
+  async function handlePaypalCancelSubscription(req, res, subscriptionId) {
+    const raw = await readRawBody(req);
+    const body = raw.length ? safeJsonParse(raw) : {};
+    if (body === null || typeof body !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    try {
+      const result = await paypalCheckout.cancelSubscription(
+        subscriptionId,
+        typeof body.reason === 'string' ? body.reason : undefined
+      );
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+  }
+
+  async function handlePaypalWebhook(req, res) {
+    const raw = await readRawBody(req);
+    const event = safeJsonParse(raw);
+    if (!event || typeof event !== 'object') {
+      return fail(res, req, 400, 'invalid_json');
+    }
+    try {
+      await paypalCheckout.verifyWebhookSignature({
+        transmissionId: req.headers['paypal-transmission-id'],
+        transmissionTime: req.headers['paypal-transmission-time'],
+        certUrl: req.headers['paypal-cert-url'],
+        authAlgo: req.headers['paypal-auth-algo'],
+        transmissionSig: req.headers['paypal-transmission-sig'],
+        webhookEvent: event,
+      });
+    } catch (err) {
+      return failPaypalCheckout(res, req, err);
+    }
+    const handled = paypalCheckout.handleWebhookEvent(event);
+    // Journal : métadonnées seulement — jamais le contenu de l'événement.
+    console.log(
+      JSON.stringify({
+        level: 'info',
+        event: 'paypal_webhook',
+        event_type: handled.event_type,
+        handled: handled.handled,
+        action: handled.action || null,
+      })
+    );
+    return sendJson(res, 200, { received: true });
+  }
+
   async function handler(req, res) {
     let url;
     try {
@@ -816,6 +1078,42 @@ function createHandler({ config, fetchImpl, errors, omega, support, invest, imag
     try {
       if (req.method === 'GET' && path === '/api/quotes') {
         return sendJson(res, 200, await quotesClient.getQuotes());
+      }
+      if (req.method === 'GET' && path === '/api/wb1/paypal-balance') {
+        return await handlePaypalBalance(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/paypal/client-token') {
+        return await handlePaypalClientToken(req, res);
+      }
+      if (req.method === 'POST' && path === '/api/paypal/orders') {
+        return await handlePaypalCreateOrder(req, res);
+      }
+      if (req.method === 'POST' && path.startsWith('/api/paypal/orders/') && path.endsWith('/capture')) {
+        const orderId = decodeURIComponentSafe(
+          path.slice('/api/paypal/orders/'.length, -'/capture'.length)
+        );
+        if (!orderId) return fail(res, req, 400, 'invalid_checkout_request');
+        return await handlePaypalCaptureOrder(req, res, orderId);
+      }
+      if (req.method === 'POST' && path === '/api/paypal/subscriptions') {
+        return await handlePaypalCreateSubscription(req, res);
+      }
+      if (req.method === 'GET' && path.startsWith('/api/paypal/subscriptions/')) {
+        const subscriptionId = decodeURIComponentSafe(
+          path.slice('/api/paypal/subscriptions/'.length)
+        );
+        if (!subscriptionId) return fail(res, req, 400, 'invalid_checkout_request');
+        return await handlePaypalGetSubscription(req, res, subscriptionId);
+      }
+      if (req.method === 'POST' && path.startsWith('/api/paypal/subscriptions/') && path.endsWith('/cancel')) {
+        const subscriptionId = decodeURIComponentSafe(
+          path.slice('/api/paypal/subscriptions/'.length, -'/cancel'.length)
+        );
+        if (!subscriptionId) return fail(res, req, 400, 'invalid_checkout_request');
+        return await handlePaypalCancelSubscription(req, res, subscriptionId);
+      }
+      if (req.method === 'POST' && path === '/api/webhooks/paypal') {
+        return await handlePaypalWebhook(req, res);
       }
       if (req.method === 'GET' && path === '/api/health') {
         return sendJson(res, 200, {
