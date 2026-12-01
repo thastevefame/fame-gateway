@@ -646,7 +646,25 @@ async function main() {
     assert.equal(r.body, '');
     assert.equal(r.headers['access-control-allow-origin'], '*');
     assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
-    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type, Authorization');
+  });
+
+  await test('cors: OPTIONS preflight asking for Authorization is allowed (PayPal boxes send Bearer)', async () => {
+    const h = createHandler({ config: baseConfig(), errors: new ErrorBuffer() });
+    const r = await call(h, {
+      method: 'OPTIONS',
+      url: '/api/paypal/subscriptions',
+      headers: {
+        origin: 'https://lint-people-27599348.figma.site',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization',
+      },
+    });
+    assert.equal(r.status, 204);
+    assert.equal(r.body, '');
+    assert.equal(r.headers['access-control-allow-origin'], '*');
+    assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type, Authorization');
   });
 
   await test('cors: POST /api/omega/ask response carries Access-Control-Allow-Origin', async () => {
@@ -665,7 +683,7 @@ async function main() {
     assert.equal(r.json.answer, 'Réponse OMEGA de test.');
     assert.equal(r.headers['access-control-allow-origin'], '*');
     assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
-    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type, Authorization');
   });
 
   await test('cors: GET /api/health response carries the CORS headers', async () => {
@@ -678,7 +696,7 @@ async function main() {
     assert.equal(r.status, 200);
     assert.equal(r.headers['access-control-allow-origin'], '*');
     assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, OPTIONS');
-    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type');
+    assert.equal(r.headers['access-control-allow-headers'], 'Content-Type, Authorization');
   });
 
   await test('cors: OPTIONS outside /api/* is not a preflight (404, no CORS)', async () => {
