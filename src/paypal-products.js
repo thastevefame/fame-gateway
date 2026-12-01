@@ -18,8 +18,9 @@
  *
  * Devise — point ouvert n° 1 de la spec : BU et Bunkers OS sont
  * confirmés en USD ; MarketPulse confirmé USD par Steve le 1er déc.
- * 02h58 (« USD », « Afficher en usd seulement »). Relay, OMEGA AI et
- * WB1 sont marqués currency: null (À CONFIRMER par Steve) : le
+ * 02h58 (« USD », « Afficher en usd seulement ») ; Relay confirmé USD
+ * par Steve le 1er déc. 03h37 (« USD »). OMEGA AI et WB1 sont marqués
+ * currency: null (À CONFIRMER par Steve) : le
  * gateway REFUSE de créer une commande ou un abonnement pour un
  * produit sans devise confirmée (400 product_currency_unconfirmed).
  * Ne jamais inventer une devise.
@@ -56,15 +57,15 @@ const APP_URLS = {
 
 // currency: 'USD' confirmé, null = À CONFIRMER (refus de commande).
 const PRODUCTS = [
-  // --- Relay (devise À CONFIRMER) ---
-  { app: 'relay', product: 'solo_monthly', name: 'Relay Solo', type: 'subscription', price: 4.99, currency: null, billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_RELAY_SOLO_MONTHLY' },
-  { app: 'relay', product: 'solo_annual', name: 'Relay Solo (annuel)', type: 'subscription', price: 3.99, currency: null, billing_period: 'annual', plan_env_var: 'PAYPAL_PLAN_RELAY_SOLO_ANNUAL' },
-  { app: 'relay', product: 'pro_monthly', name: 'Relay Pro', type: 'subscription', price: 9.99, currency: null, billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_RELAY_PRO_MONTHLY' },
-  { app: 'relay', product: 'pro_annual', name: 'Relay Pro (annuel)', type: 'subscription', price: 7.99, currency: null, billing_period: 'annual', plan_env_var: 'PAYPAL_PLAN_RELAY_PRO_ANNUAL' },
-  { app: 'relay', product: 'team_monthly', name: 'Relay Team', type: 'subscription', price: 19.50, currency: null, billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_RELAY_TEAM_MONTHLY' },
-  { app: 'relay', product: 'team_annual', name: 'Relay Team (annuel)', type: 'subscription', price: 15.50, currency: null, billing_period: 'annual', plan_env_var: 'PAYPAL_PLAN_RELAY_TEAM_ANNUAL' },
-  { app: 'relay', product: 'founder_solo', name: 'Relay Fondatrice Solo (à vie)', type: 'one_time', price: 74.50, currency: null },
-  { app: 'relay', product: 'founder_pro', name: 'Relay Fondatrice Pro (à vie)', type: 'one_time', price: 124.50, currency: null },
+  // --- Relay (USD confirmé par Steve, 1er déc. 03h37) ---
+  { app: 'relay', product: 'solo_monthly', name: 'Relay Solo', type: 'subscription', price: 4.99, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_RELAY_SOLO_MONTHLY' },
+  { app: 'relay', product: 'solo_annual', name: 'Relay Solo (annuel)', type: 'subscription', price: 3.99, currency: 'USD', billing_period: 'annual', plan_env_var: 'PAYPAL_PLAN_RELAY_SOLO_ANNUAL' },
+  { app: 'relay', product: 'pro_monthly', name: 'Relay Pro', type: 'subscription', price: 9.99, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_RELAY_PRO_MONTHLY' },
+  { app: 'relay', product: 'pro_annual', name: 'Relay Pro (annuel)', type: 'subscription', price: 7.99, currency: 'USD', billing_period: 'annual', plan_env_var: 'PAYPAL_PLAN_RELAY_PRO_ANNUAL' },
+  { app: 'relay', product: 'team_monthly', name: 'Relay Team', type: 'subscription', price: 19.50, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_RELAY_TEAM_MONTHLY' },
+  { app: 'relay', product: 'team_annual', name: 'Relay Team (annuel)', type: 'subscription', price: 15.50, currency: 'USD', billing_period: 'annual', plan_env_var: 'PAYPAL_PLAN_RELAY_TEAM_ANNUAL' },
+  { app: 'relay', product: 'founder_solo', name: 'Relay Fondatrice Solo (à vie)', type: 'one_time', price: 74.50, currency: 'USD' },
+  { app: 'relay', product: 'founder_pro', name: 'Relay Fondatrice Pro (à vie)', type: 'one_time', price: 124.50, currency: 'USD' },
 
   // --- MarketPulse (USD confirmé par Steve, 1er déc. 02h58) ---
   { app: 'marketpulse', product: 'premium_monthly', name: 'MarketPulse Premium', type: 'subscription', price: 14.50, currency: 'USD', billing_period: 'monthly', plan_env_var: 'PAYPAL_PLAN_MARKETPULSE_PREMIUM_MONTHLY' },
